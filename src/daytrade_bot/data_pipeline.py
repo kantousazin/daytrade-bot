@@ -15,14 +15,22 @@
 認証は custom.jquants ヘルパー (bin/jquants.py) の fetch() をそのまま使う。
 キー自体には触れない。レート制限 (Light: 60回/分) に対しては呼び出し間に
 PACE_SECONDS の間隔を置き、429 の場合は RETRY_WAIT_SECONDS 待って再試行する。
+
+例外: 環境変数 JQUANTS_API_KEY が設定されている環境 (GitHub Actions 等、
+Muse の資格情報基盤が無い場所) では、ヘルパーを使わず x-api-key ヘッダーで
+直接 API を叩く (_fetch_with_api_key)。環境変数が無ければ従来経路のみで、
+この分岐が既存動作を変えることはない。
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import time
 import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -30,6 +38,7 @@ from pathlib import Path
 from .universe import filter_universe
 
 JQ_HELPER = Path.home() / "workspace/custom-connectors/custom.jquants/bin/jquants.py"
+JQ_BASE = "https://api.jquants.com"
 PRIME_MARKET_CODE = "0111"          # 東証プライム
 DOMESTIC_STOCK_PRODCAT = "011"      # 内国株
 LIQUIDITY_DAYS = 20                 # 流動性判定に使う直近営業日数
@@ -46,6 +55,40 @@ def _load_jquants():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError("redirect refused, verify the endpoint")
+
+
+def _fetch_with_api_key(path: str, params: dict, api_key: str, opener=None) -> list:
+    """JQUANTS_API_KEY (GitHub Secrets 等) で直接叩く経路。ヘルパー fetch() と
+    同じ意味論: 日付パラメータは YYYYMMDD 化、pagination_key を辿って行を連結。
+    opener はテスト差し替え用 (既定はリダイレクト拒否の実 opener)。"""
+    params = {k: (v.replace("-", "") if k in ("date", "from", "to") and isinstance(v, str) else v)
+              for k, v in params.items()}
+    if opener is None:
+        opener = urllib.request.build_opener(_NoRedirect())
+    out, key = [], None
+    while True:
+        q = dict(params)
+        if key:
+            q["pagination_key"] = key
+        url = JQ_BASE + path + ("?" + urllib.parse.urlencode(q) if q else "")
+        req = urllib.request.Request(url, headers={"x-api-key": api_key})
+        with opener.open(req, timeout=60) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        if isinstance(data, dict):
+            rows = next((v for v in data.values() if isinstance(v, list)), None)
+            if rows is None:
+                return data
+            out.extend(rows)
+            key = data.get("pagination_key")
+            if not key:
+                return out
+        else:
+            return data
 
 
 def project_root() -> Path:
@@ -75,13 +118,17 @@ class Fetcher:
         return self._jq
 
     def fetch(self, path: str, params: dict) -> list:
+        api_key = os.environ.get("JQUANTS_API_KEY")
         attempt = 0
         while True:
             wait = PACE_SECONDS - (time.monotonic() - self._last)
             if wait > 0:
                 time.sleep(wait)
             try:
-                result = self._mod().fetch(path, dict(params))
+                if api_key:
+                    result = _fetch_with_api_key(path, dict(params), api_key)
+                else:
+                    result = self._mod().fetch(path, dict(params))
                 self._last = time.monotonic()
                 if not isinstance(result, list):
                     raise RuntimeError(f"unexpected response for {path}: {type(result)}")

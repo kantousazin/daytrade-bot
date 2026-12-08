@@ -1,0 +1,83 @@
+name: minute-fetch
+
+# U-4 分足本取得の GitHub Actions 委譲経路。
+# - 手動起動のみ (workflow_dispatch)。1回の実行で union_codes の
+#   [start_index, end_index) スライスを取得する。
+# - 取得済みデータは Actions キャッシュ (data/cache/minute) で実行間に引き継ぐ。
+# - 新規取得分は artifact (minute-delta-<run_id>) として上げ、VM 側で
+#   ローカルキャッシュへマージする。市場データ自体は git にコミットしない。
+# - 認証は GitHub Secrets の JQUANTS_API_KEY (未登録だと冒頭で明示失敗する)。
+on:
+  workflow_dispatch:
+    inputs:
+      start_index:
+        description: "union_codes の開始インデックス"
+        required: true
+        default: "0"
+      end_index:
+        description: "union_codes の終了インデックス (排他)。1実行あたり10銘柄程度が目安"
+        required: true
+        default: "10"
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check secret is registered
+        env:
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+        run: |
+          if [ -z "$JQUANTS_API_KEY" ]; then
+            echo "::error::JQUANTS_API_KEY secret is not set. Register it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Restore minute cache
+        uses: actions/cache@v4
+        with:
+          path: data/cache/minute
+          key: minute-cache-${{ github.run_id }}
+          restore-keys: |
+            minute-cache-
+
+      - name: Snapshot cache before fetch
+        run: |
+          mkdir -p data/cache/minute
+          (cd data/cache/minute && find . -type f | sort) > /tmp/before.txt
+          wc -l /tmp/before.txt
+
+      - name: Fetch slice
+        env:
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+        run: python ci/run_minute_fetch.py "${{ inputs.start_index }}" "${{ inputs.end_index }}"
+
+      - name: Package newly fetched files
+        if: ${{ !cancelled() }}
+        run: |
+          (cd data/cache/minute && find . -type f | sort) > /tmp/after.txt
+          comm -13 /tmp/before.txt /tmp/after.txt > /tmp/new.txt || true
+          wc -l /tmp/new.txt
+          mkdir -p /tmp/delta
+          if [ -s /tmp/new.txt ]; then
+            tar -czf /tmp/delta/minute-delta.tar.gz -C data/cache/minute -T /tmp/new.txt
+          fi
+          cp data/cache/minute/manifest.json /tmp/delta/manifest.json
+          ls -la /tmp/delta
+
+      - name: Upload delta artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: minute-delta-${{ github.run_id }}
+          path: /tmp/delta/
+          retention-days: 30
