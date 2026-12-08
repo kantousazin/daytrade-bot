@@ -1,0 +1,5 @@
+data/
+hidden_files/
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,0 +1,112 @@
+# ブラックリスト（取引禁止銘柄）— ユーザー裁定 2026-12-07
+# 裁定内容: 「ソフトバンク及びその系列会社」を bot のユニバースから恒久除外し、risk_gate でも二重に弾く。
+# 根拠: ソフトバンクグループ公式「グループ企業一覧」(2026年11月10日現在)
+#   https://group.softbank/about/group
+# 確認日: 2026-12-07
+# 保守方針:
+#   - このファイルに載っている銘柄は理由を問わず発注禁止 (fail-closed)。
+#   - 系列会社の網羅性は上記公式ページで確認できた範囲に限る (下記「未確認事項」参照)。
+#   - 新規上場・グループ再編があったら公式ページを再確認して追記すること。削除はユーザー裁定がある場合のみ。
+meta:
+  decided_at: "2026-12-07"
+  decided_by: "user"
+  scope: "ソフトバンク及びその系列会社 (恒久除外)"
+  basis_url: "https://group.softbank/about/group"
+  basis_asof: "2026-11-10"
+  checked_at: "2026-12-07"
+
+entries:
+  - code: "9984"
+    name: "ソフトバンクグループ株式会社"
+    market: "東証プライム"
+    relation: "本人 (グループ中核)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "9434"
+    name: "ソフトバンク株式会社"
+    market: "東証プライム"
+    relation: "連結子会社 (SBG議決権 40.1%, 2026年3月末時点・グループレポート2026)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "4689"
+    name: "LINEヤフー株式会社 (LY Corporation)"
+    market: "東証プライム"
+    relation: "ソフトバンク傘下 (Aホールディングス経由) / SBG連結対象"
+    basis_url: "https://group.softbank/about/group"
+  - code: "4498"
+    name: "サイバートラスト株式会社"
+    market: "東証グロース"
+    relation: "ソフトバンク連結子会社 (議決権 56.4%・グループレポート2026)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "2148"
+    name: "アイティメディア株式会社"
+    market: "東証プライム"
+    relation: "ソフトバンク連結子会社 (議決権 53.3%・グループレポート2026)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "7036"
+    name: "株式会社イーエムネットジャパン"
+    market: "東証グロース"
+    relation: "ソフトバンク関連会社 (議決権 41.0%・グループレポート2026)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "3092"
+    name: "株式会社ZOZO"
+    market: "東証プライム"
+    relation: "LINEヤフー傘下グループ会社 (議決権 51.9%・グループレポート2026)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "2678"
+    name: "アスクル株式会社"
+    market: "東証プライム"
+    relation: "LINEヤフー傘下グループ会社 (議決権 46.9%・グループレポート2026)"
+    basis_url: "https://group.softbank/about/group"
+  - code: "2491"
+    name: "バリューコマース株式会社"
+    market: "東証プライム"
+    relation: "LINEヤフー傘下・ソフトバンク（株）の持分法適用関連会社 (Zホールディングス中間が議決権 28.15%、2024年12月31日現在・同社有価証券報告書。2024年5月2日に連結子会社から持分法適用関連会社へ異動・ソフトバンク（株）2024年4月10日付開示)"
+    basis_url: "https://www2.jpx.co.jp/disc/94340/140120240410568355.pdf"
+  - code: "2484"
+    name: "株式会社出前館"
+    market: "東証スタンダード"
+    relation: "LINEヤフーの持分法適用関連会社 (議決権 35.4% を LINEヤフーが直接保有、2026年8月31日現在・同社「支配株主等に関する事項について」2026年11月25日開示)"
+    basis_url: "https://www.release.tdnet.info/inbs/140120261124585368.pdf"
+  - code: "299A"
+    name: "クラシル株式会社 (旧・dely株式会社)"
+    market: "東証グロース"
+    relation: "LINEヤフー傘下 (同社有価証券報告書で親会社として LINEヤフーを記載。被所有割合は直接 39.10%・間接 15.44%、2026年3月31日現在)"
+    basis_url: "https://disclosure2dl.edinet-fsa.go.jp/searchdocument/pdf/S100YH46.pdf"
+  - code: "7115"
+    name: "アルファパーチェス株式会社"
+    market: "東証スタンダード"
+    relation: "アスクルの連結子会社 (議決権 62.4%・SoftBank Group Report 2025「Subsidiaries of LY Corporation」) = LINEヤフー傘下グループ会社"
+    basis_url: "https://group.softbank/media/Project/sbg/sbg/pdf/ir/financials/annual_reports/annual-report_fy2025_08_en.pdf"
+
+# 海外上場の系列会社 (本botは日本株専用のため発注対象にはならないが、将来の市場拡張に備えて記録)
+overseas_reference:
+  - name: "Arm Holdings plc"
+    market: "NASDAQ"
+    ticker: "ARM"
+    relation: "SBG連結子会社 (AIコンピューティング事業)"
+    basis_url: "https://group.softbank/about/group"
+    note: "ティッカーは周知情報に基づく。今回の確認では公式グループ一覧ページ自体にティッカー表記なし。"
+  - name: "PayPay株式会社"
+    market: "NASDAQ (2026年3月上場と報道・二次情報あり)"
+    ticker: null
+    relation: "LINEヤフー傘下グループ会社"
+    basis_url: "https://group.softbank/about/group"
+    note: "未確認: 公式グループ一覧ページに上場市場・ティッカーの表記なし。本botは日本株専用のため実務影響なし。"
+
+# U-3 突合結果 (2026-12-07 実施・詳細は ~/workspace/daytrade-bot-u3-20261207/U3_RESULT.md)
+# ソフトバンク（株）公式グループ会社一覧 (softbank.jp・主要な連結子会社および関連会社 69社) と
+# LINEヤフーの主要グループ会社一覧を、J-Quants 銘柄マスタ (2026-12-07・全4,457銘柄) と全突合した。
+# 結果: 上場銘柄の新規該当は 2491/2484/299A/7115 の4件で、上記 entries に追記済み。
+# 338社は連結子会社・持分法適用会社等の総数で、公式一覧ページに全社名は掲載されていない
+# (掲載は「主要な」会社のみ) ため、残りの非主要会社については有価証券報告書等の
+# 大株主・関係会社開示ベースで確認した範囲が上限になる。
+
+# 関係解消を確認したため収録しない会社 (U-3で確認済み)
+resolved_not_included:
+  - "株式会社ジーニー (6562): 2024年7月にソフトバンクグループが保有株を同社の自己株式取得に応募して売却。現在の大株主は みずほ銀行 44.59% (種類株)・創業者 29.18% でソフトバンク系は不在 (同社有価証券報告書)。"
+  - "ベクターホールディングス株式会社 (2656・旧ベクター): 2022年12月7日にソフトバンクが保有株 (議決権 25.94%) をイーグルキャピタルへ譲渡しグループ離脱。現在の筆頭株主は QUETTA合同会社 約20.7%。"
+  - "C Channel株式会社: 非上場 (J-Quants 銘柄マスタに収録なし・上場情報なし)。本botの対象外。"
+
+# 未確認事項 (推測で埋めない)
+unconfirmed:
+  - "ＺＥＴＡ株式会社 (6031・旧サイジェニア): 2020年時点ではソフトバンク（株）が議決権 32.07% (間接含む) の「その他の関係会社」だったが、2024年12月31日現在の同社主要株主にソフトバンク系は不在。売却・離脱の時期と開示は未確認のため収録していない (未確認)。関係が現行も続く証拠が出たら即追記すること。"
+  - "バリューコマース (2491): 「2025年8月に LINEヤフーが完全退出した」とする二次情報 (ainvest) があるが、一次情報では裏が取れていない。最新の一次開示 (2024年12月期有報) では持分法適用関連会社のため収録済み。次回有報・開示で関係解消が確認された場合も、削除はユーザー裁定がある場合のみ (本ファイル冒頭の保守方針)。"

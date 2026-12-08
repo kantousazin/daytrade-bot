@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "daytrade-bot"
+version = "0.0.1"
+description = "日本株デイトレbot (決定論的コア / LLMは発注ホットパスに入れない)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+data = ["pyyaml>=6"]  # 将来用。現行コードは標準ライブラリのみで動く
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
