@@ -583,3 +583,12 @@ def evaluate_g1_gate(
   }
 ]
 ```
+
+## 追補: 情報遮断規約（K-2、2026-12-09）
+
+検証データの閲覧範囲と OOS 開封上限に関する恒常規約。実装は `g1_runner.run_stage2`／`Stage2Report` と `open_and_run_oos` 系の trial_ledger 連携が担う。
+
+1. **閲覧範囲は IS-Train のみ**：人間・agy が個別約定明細・日次損益・チャートを閲覧して仮説構築・改善診断を行える範囲は IS-Train（12ヶ月）のみに限る。
+2. **IS-Validation は集計のみ**：IS-Validation（6ヶ月）について Stage2 ランナーの標準出力が返すのは区間集計指標と判定コードのみとし、個別トレード明細は戻り値・レポートのどちらにも含めない（`Stage2Report` は Validation のトレードを保持するフィールド自体を持たない）。
+3. **OOS 開封上限の確定値**：Locked OOS の開封は同一 dataset_digest で全体最大4回、かつ同一戦略系統あたり最大2回（G1チェックリストの「生涯最大3〜4戦略」表記は本確定値に読み替える）。開封記録は OosVault 台帳と `trial_ledger.jsonl` の双方へ残し、どちらか一方でも上限に達していれば Stage3 実行は遮断される。
+4. **自動探索モジュールへの不変条件**：将来の自動探索モジュールを検討する場合も、提案・振り返り側へ渡すデータは IS-Train 集計JSONのみとし、IS-Validation（合否含む）と Locked OOS は一切渡さない。

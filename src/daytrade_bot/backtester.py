@@ -1,7 +1,11 @@
 """保守的バックテスター — 約定仮定とコストモデルが実際に動く中核。
 
 保守仮定 (REPORT §6.5 / §8.3):
-  - 成行: 想定価格から不利方向へ slippage_ticks 分のティック + スプレッド半分を必ず払う
+  - 成行: 想定価格から不利方向へ片道コスト (M1) + スプレッド半分を必ず払う
+  - 片道コスト M1 (CM-1):
+      max(tick_size(price, is_topix500, on_date) × slippage_ticks,
+          price × ONE_WAY_COST_FLOOR_RATE (=5.0bps)) × cost_multiplier
+    ティック基準が価格比 5.0bps を下回る場合 (TOPIX500 の細かい呼値等) は 5.0bps を下限とする
   - 指値: 指値価格を「1ティック下抜けた (買い) / 上抜けた (売り)」場合のみ約定。
            触れただけ (同値) では約定しない。約定価格は指値ちょうど (改善しない)
   - 手数料: 注文ごとに commission_per_order_yen (SOR前提の既定0円、設定可能)
@@ -10,6 +14,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 
 from .config import CostConfig, tick_size
@@ -28,29 +33,65 @@ class CostModel:
     def __init__(self, config: CostConfig = CostConfig()):
         self.config = config
 
-    def _slippage(self, price: Decimal) -> Decimal:
-        return tick_size(price) * self.config.slippage_ticks * self.config.cost_multiplier
+    def one_way_cost(self, price: Decimal, *, is_topix500: bool = False,
+                     on_date: date | None = None) -> Decimal:
+        """片道コスト M1 (CM-1, 円/株) を返す。
 
-    def market_fill_price(self, side: str, ref_price: Decimal, spread: Decimal = Decimal("0")) -> Decimal:
-        """成行の約定価格 (不利方向に滑る)。"""
-        slip = self._slippage(ref_price) + (spread / 2) * self.config.cost_multiplier
+        M1 = max(tick_size(price, is_topix500, on_date) × slippage_ticks,
+                 price × one_way_cost_floor_rate) × cost_multiplier
+        one_way_cost_floor_rate の既定は config.ONE_WAY_COST_FLOOR_RATE (5.0bps)。
+
+        is_topix500 / on_date は tick_size へそのまま伝播する。
+        is_topix500 の既定 False は「その他の銘柄」列 (呼値が粗い＝コスト大) を使う
+        保守側フォールバックであり、銘柄マスタ未登録銘柄もこの扱いになる
+        (警告機構は持たない。呼び出し側がマスタから区分を渡す責任を負う)。
+        on_date の既定 None は現行呼値表を使う。
+        スプレッドはここには含めない (market_fill_price の spread 引数で別途加算)。
+        """
+        tick = tick_size(price, is_topix500=is_topix500, on_date=on_date)
+        tick_cost = tick * self.config.slippage_ticks
+        floor_cost = price * self.config.one_way_cost_floor_rate
+        return max(tick_cost, floor_cost) * self.config.cost_multiplier
+
+    def _slippage(self, price: Decimal, *, is_topix500: bool = False,
+                  on_date: date | None = None) -> Decimal:
+        """後方互換の内部名。one_way_cost (M1) に委譲する。"""
+        return self.one_way_cost(price, is_topix500=is_topix500, on_date=on_date)
+
+    def market_fill_price(self, side: str, ref_price: Decimal, spread: Decimal = Decimal("0"),
+                          *, is_topix500: bool = False,
+                          on_date: date | None = None) -> Decimal:
+        """成行の約定価格 (不利方向に滑る)。
+
+        約定価格 = ref_price ± (one_way_cost(ref_price) + spread/2 × cost_multiplier)。
+        spread: Pre-G2 で実測スプレッドを注入するためのフック (既定0＝未注入)。
+            指定時は spread/2 × cost_multiplier を片道コスト M1 に加算する。
+        is_topix500: 既定 False は「その他の銘柄」列を使う保守側フォールバック
+            (マスタ未登録銘柄もこれに倒れる。警告は出さない)。
+        """
+        slip = (self._slippage(ref_price, is_topix500=is_topix500, on_date=on_date)
+                + (spread / 2) * self.config.cost_multiplier)
         if side == "buy":
             return ref_price + slip
         if side == "sell":
             return ref_price - slip
         raise ValueError(f"unknown side: {side}")
 
-    def limit_filled(self, side: str, limit_price: Decimal, bar: Bar) -> bool:
+    def limit_filled(self, side: str, limit_price: Decimal, bar: Bar, *,
+                     is_topix500: bool = False, on_date: date | None = None) -> bool:
         """指値の約定判定 (保守的): 価格を1ティック貫通した場合のみ約定。"""
-        tick = tick_size(limit_price)
+        tick = tick_size(limit_price, is_topix500=is_topix500, on_date=on_date)
         if side == "buy":
             return bar.low <= limit_price - tick
         if side == "sell":
             return bar.high >= limit_price + tick
         raise ValueError(f"unknown side: {side}")
 
-    def limit_fill_price(self, side: str, limit_price: Decimal, bar: Bar) -> Decimal | None:
-        if not self.limit_filled(side, limit_price, bar):
+    def limit_fill_price(self, side: str, limit_price: Decimal, bar: Bar, *,
+                         is_topix500: bool = False,
+                         on_date: date | None = None) -> Decimal | None:
+        if not self.limit_filled(side, limit_price, bar,
+                                 is_topix500=is_topix500, on_date=on_date):
             return None
         return limit_price  # 価格改善は仮定しない
 

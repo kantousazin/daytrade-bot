@@ -1,0 +1,31 @@
+{
+  "dsr_formula": "N = 2 * M",
+  "entry_systems": 1,
+  "dsr_trial_count": 2,
+  "candidates": [
+    {
+      "candidate_id": "ORB-E0",
+      "entry_system": "ORB",
+      "exit_variant": "E0",
+      "continuous_params": {
+        "range_minutes": "15",
+        "volume_multiplier": "1.5",
+        "stop_fraction": "0.5"
+      },
+      "param_count_including_identifier": 4,
+      "dsr_counted": true
+    },
+    {
+      "candidate_id": "ORB-E4",
+      "entry_system": "ORB",
+      "exit_variant": "E4",
+      "continuous_params": {
+        "range_minutes": "15",
+        "volume_multiplier": "1.5",
+        "stop_fraction": "0.5"
+      },
+      "param_count_including_identifier": 4,
+      "dsr_counted": true
+    }
+  ]
+}

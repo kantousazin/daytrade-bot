@@ -144,14 +144,36 @@ def convert_row(row: dict) -> dict:
 
 
 def record_to_bar(record: dict) -> MinuteBar:
-    return MinuteBar(
-        ts=datetime.fromisoformat(record["ts"]),
-        open=Decimal(record["open"]),
-        high=Decimal(record["high"]),
-        low=Decimal(record["low"]),
-        close=Decimal(record["close"]),
-        volume=int(record["volume"]),
-    )
+    """保存レコードを MinuteBar へ戻す。読込経路でも検証する (D-1 ②)。
+
+    json.loads は NaN / Infinity を素通りさせ Decimal('NaN') バーが
+    下流へ流れうるため、convert_row と同じ検証 (有限・正・OHLC整合) を
+    ここでも行い、不正は SchemaError で隔離側へ送出する。出来高も
+    convert_row と同じく正の整数のみ: 出来高ゼロ分はレコード自体が
+    無い設計のため、出来高0の保存レコードは破損として拒否する
+    (実在バーとして通すと欠損バーの扱いや前バー出来高参照を歪める)。
+    """
+    try:
+        ts = datetime.fromisoformat(record["ts"])
+        o, h, l, c = (_decimal(record[k], k)
+                      for k in ("open", "high", "low", "close"))
+        vo = _decimal(record["volume"], "volume")
+    except KeyError as e:
+        raise SchemaError(f"record missing field {e}: {record!r}") from e
+    except ValueError as e:
+        if isinstance(e, SchemaError):
+            raise
+        raise SchemaError(f"bad record ts: {record!r}") from e
+    if vo != vo.to_integral_value() or vo <= 0:
+        raise SchemaError(
+            f"volume must be a positive integer (zero-volume bars must be absent): "
+            f"{record['volume']!r}")
+    for name, v in (("open", o), ("high", h), ("low", l), ("close", c)):
+        if v <= 0:
+            raise SchemaError(f"{name} must be > 0: {v}")
+    if h < max(o, c) or l > min(o, c) or h < l:
+        raise SchemaError(f"OHLC inconsistent: O={o} H={h} L={l} C={c}")
+    return MinuteBar(ts=ts, open=o, high=h, low=l, close=c, volume=int(vo))
 
 
 def day_file_path(cache_dir: Path, code: str, day: date) -> Path:
@@ -163,6 +185,9 @@ def write_day(cache_dir: Path, code: str, day: date, records: list[dict]) -> dic
 
     gzip は mtime=0・FNAME なしの決定的バイト列にする (同一データなら
     いつ再生成しても sha256 / dataset_digest が一致する。再現性の担保)。
+    os.replace の原子性だけでは電源断後の耐久性は保証されないため、
+    一時ファイルの中身を fsync してから置換し、親ディレクトリも fsync する
+    (後続の状態・マニフェストだけが残って分足が消える状態を防ぐ)。
     """
     records = sorted(records, key=lambda r: r["ts"])
     seen_ts: set[str] = set()
@@ -178,8 +203,16 @@ def write_day(cache_dir: Path, code: str, day: date, records: list[dict]) -> dic
     blob = gzip.compress(payload, mtime=0)
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
-        tmp.write_bytes(blob)
+        with tmp.open("wb") as handle:
+            handle.write(blob)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -193,13 +226,39 @@ def write_day(cache_dir: Path, code: str, day: date, records: list[dict]) -> dic
 
 
 def load_day(cache_dir: Path, code: str, day: date) -> list[MinuteBar]:
+    """1日分を読み戻し、書き込み側と同じ不変条件で検証する。
+
+    write_day は code／日付／重複 ts を、convert_row は立会時間内の
+    分足時刻を検証するが、読み戻しがファイル名だけを信用すると、
+    銘柄間で取り違えた同日キャッシュや別日レコード、重複・立会外
+    バーを要求した銘柄・日のものとして下流へ渡しうる。MinuteBar は
+    code を持たないため、銘柄取り違えは下流では検知できない。
+    不整合は SchemaError で止める (fail-closed)。0バー日 (空ファイル)
+    は従来どおり空リスト。
+    """
     path = day_file_path(cache_dir, code, day)
     bars: list[MinuteBar] = []
+    seen_ts: set[datetime] = set()
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
-            if line:
-                bars.append(record_to_bar(json.loads(line)))
+            if not line:
+                continue
+            record = json.loads(line)
+            if not isinstance(record, dict) or record.get("code") != code:
+                raise SchemaError(
+                    f"cached record does not match {code}/{day}: {record!r}")
+            bar = record_to_bar(record)
+            if bar.ts.utcoffset() is None:
+                raise SchemaError(f"cached bar ts must be tz-aware: {record!r}")
+            local = bar.ts.astimezone(JST)
+            if local.date() != day or local.time() not in _EXPECTED_TIME_SET:
+                raise SchemaError(
+                    f"cached bar outside {day} trading sessions: {record!r}")
+            if local in seen_ts:
+                raise SchemaError(f"duplicate cached bar timestamp: {local}")
+            seen_ts.add(local)
+            bars.append(bar)
     return bars
 
 
@@ -272,16 +331,29 @@ def load_manifest(cache_dir: Path) -> dict:
 
 
 def save_manifest(cache_dir: Path, manifest: dict) -> None:
-    """マニフェストをアトミックに書く (途中終了で不正 JSON を残さない)。"""
+    """マニフェストをアトミックに書く (途中終了で不正 JSON を残さない)。
+
+    分足ファイル (write_day) と同じ耐久性規律に揃える: 一時ファイルの
+    中身を fsync してから置換し、親ディレクトリも fsync する
+    (電源断後に分足だけ残ってマニフェストが空・旧内容になる状態を防ぐ)。
+    """
     manifest["dataset_digest"] = dataset_digest(manifest["files"])
     manifest["generated_at"] = datetime.now(JST).isoformat(timespec="seconds")
+    text = json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
     path = _manifest_path(cache_dir)
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
-        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True),
-                       encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

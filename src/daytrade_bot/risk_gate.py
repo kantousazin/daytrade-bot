@@ -11,11 +11,15 @@ C-1 差金決済ガード (2026-12-07 組み込み): 当日に往復が完了し
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, time
 from decimal import Decimal
 
 from .blacklist import Blacklist, load_blacklist
+from .portfolio_heat import allows_new_buy, heat_limits
+from .sector33 import sector_for
+from .sector_cluster import allows_sector_entry_by_totals
 from .config import (
     CASH_MARGIN_SPOT,
     CASH_ONLY,
@@ -37,6 +41,8 @@ class OrderIntent:
     cash_margin: int = CASH_MARGIN_SPOT
     margin_trade_type: int | None = None  # 信用取引区分。現物では常に None でなければならない
     opens_short: bool = False     # 売り建て (空売り) であることの明示フラグ
+    # PH-3: 東証33業種コード。None/空は UNKNOWN:<symbol> (他銘柄とクラスターを共有しない)
+    sector33: str | None = None
 
     @property
     def notional(self) -> Decimal:
@@ -60,6 +66,16 @@ class AccountState:
     exited_today: frozenset[str] | None = None
     # 自己約定防止用: 銘柄 -> (side, limit_price or None)
     open_orders: dict[str, list[tuple[str, Decimal | None]]] = field(default_factory=dict)
+    # PH-1: 元本基準ヒート (約定済建玉 + 未約定買い残注文の予約リスク合計)。
+    # 呼び出し側が portfolio_heat.open_heat_capital_yen で現在状態から算出して渡す。
+    open_heat_capital_yen: Decimal = Decimal("0")
+    # PH-1: 当日確定損益 (決済済みトレードのみ。含み損益は含めない)
+    day_realized_pnl: Decimal = Decimal("0")
+    # PH-3: 業種キー -> 同時保有件数 / 元本基準ヒート (約定済建玉 + 未約定買い残注文)。
+    # 業種キーは sector33.sector_for 規約 (未知銘柄は UNKNOWN:<code>)。
+    # 呼び出し側が現在状態から算出して渡す (open_heat_capital_yen と同じ作法)
+    open_sector_counts: Mapping[str, int] = field(default_factory=dict)
+    open_sector_heat_yen: Mapping[str, Decimal] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -181,6 +197,13 @@ class RiskGate:
                     reasons.append("buy stop must be below ref_price")
                 if intent.side == "sell" and intent.stop_price <= intent.ref_price:
                     reasons.append("sell stop must be above ref_price")
+                if intent.side == "buy":
+                    heat_reason = self._portfolio_heat_reason(intent, state)
+                    if heat_reason is not None:
+                        reasons.append(heat_reason)
+                    sector_reason = self._sector_cluster_reason(intent, state)
+                    if sector_reason is not None:
+                        reasons.append(sector_reason)
 
             # 1注文の名目上限
             if intent.notional > cfg.max_single_order_yen:
@@ -206,3 +229,61 @@ class RiskGate:
                         reasons.append("self-trade prevention: opposite open order exists")
 
         return Decision(allowed=not reasons, reasons=tuple(reasons))
+
+    def _portfolio_heat_reason(self, intent: OrderIntent, state: AccountState) -> str | None:
+        """PH-1 ヒートゲート。新規買い (stop_price あり) のみ対象。拒否理由または None。
+
+        状態値の不正 (非 Decimal・非有限・負のヒート) や上限算出の失敗は fail-closed。
+        """
+        cfg = self.config
+        heat = state.open_heat_capital_yen
+        realized = state.day_realized_pnl
+        if not isinstance(heat, Decimal) or not heat.is_finite() or heat < 0:
+            return f"portfolio_heat_limit_reached: invalid open_heat_capital_yen {heat!r}"
+        if not isinstance(realized, Decimal) or not realized.is_finite():
+            return f"portfolio_heat_limit_reached: invalid day_realized_pnl {realized!r}"
+        try:
+            limits = heat_limits(
+                r_trade=cfg.per_trade_risk_yen, npos=cfg.max_positions_npos,
+                capital=cfg.equity, day_realized_pnl=realized,
+                daily_loss_rate=cfg.daily_loss_rate)
+            new_risk = intent.qty * max(Decimal("0"), intent.ref_price - intent.stop_price)
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            return f"portfolio_heat_limit_reached: heat limits unavailable ({exc})"
+        if not allows_new_buy(open_heat=heat, new_risk=new_risk, h_eff=limits.h_eff):
+            return (f"portfolio_heat_limit_reached: open_heat {heat} + new_risk {new_risk}"
+                    f" > H_eff {limits.h_eff}")
+        return None
+
+    def _sector_cluster_reason(self, intent: OrderIntent, state: AccountState) -> str | None:
+        """PH-3 33業種クラスターゲート。新規買い (stop_price あり) のみ対象。
+
+        状態値の不正 (Mapping でない・負/非 int の件数・非有限/負/非 Decimal のヒート)
+        や上限算出の失敗は fail-closed。決済売りはこの判定を通らない。
+        """
+        cfg = self.config
+        prefix = "sector_cluster_limit_reached"
+        counts = state.open_sector_counts
+        heats = state.open_sector_heat_yen
+        if not isinstance(counts, Mapping) or not isinstance(heats, Mapping):
+            return f"{prefix}: invalid open_sector_counts/open_sector_heat_yen state"
+        for key, n in counts.items():
+            if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+                return f"{prefix}: invalid open_sector_counts[{key!r}] {n!r}"
+        for key, h in heats.items():
+            if not isinstance(h, Decimal) or not h.is_finite() or h < 0:
+                return f"{prefix}: invalid open_sector_heat_yen[{key!r}] {h!r}"
+        sector = sector_for({intent.symbol: intent.sector33}, intent.symbol)
+        count = counts.get(sector, 0)
+        heat = heats.get(sector, Decimal("0"))
+        try:
+            new_risk = intent.qty * max(Decimal("0"), intent.ref_price - intent.stop_price)
+            ok = allows_sector_entry_by_totals(
+                open_count=count, open_heat=heat, new_risk=new_risk,
+                npos=cfg.max_positions_npos, r_trade=cfg.per_trade_risk_yen)
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            return f"{prefix}: sector limits unavailable ({exc})"
+        if not ok:
+            return (f"{prefix}: sector {sector} open_count {count} heat {heat}"
+                    f" + new_risk {new_risk} exceeds cluster limit")
+        return None

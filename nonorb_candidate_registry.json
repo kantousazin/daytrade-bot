@@ -1,0 +1,98 @@
+{
+  "task": "P0-NONORB-01",
+  "source": "daytrade-bot-improve/2026-12-08-candidates.md",
+  "dsr_planned_total": 19,
+  "dsr_planned_breakdown": {
+    "CAND1": 18,
+    "CAND3": 1
+  },
+  "param_count_rule": "fixed + grid (identifier not counted) <= 4",
+  "stage1_order": [
+    "CAND3-E0",
+    "CAND1-E4",
+    "CAND1-E0"
+  ],
+  "stage1_rule": "Stage1 は stage1_priority 昇順。全ID仕様凍結後に限り一括実行可。",
+  "overlap_rule": "検証時は ORB と独立評価する。Stage3開封判定時に Overlap=|候補∩ORB|/|候補| (同日・同銘柄) を算出し、Overlap>0.5 かつ 非重複サブセットのコスト控除後純損益<=0 なら Stage3開封を見送る (0.5ちょうどは見送らない)。統合時は先着優先+同日再エントリー禁止、同一バー同時刻衝突は ORB優先。",
+  "candidates": [
+    {
+      "candidate_id": "CAND1-E0",
+      "entry_system": "RVOL_VWAP_PULLBACK_LONG",
+      "exit_variant": "E0",
+      "fixed_params": {
+        "L_rvol": "20",
+        "N_warm": "15"
+      },
+      "grid_params": {
+        "theta_rvol": ["2.0", "3.0", "4.0"],
+        "m_stop": ["1.0", "1.5", "2.0"]
+      },
+      "param_count": 4,
+      "grid_size": 9,
+      "stage1_priority": 3,
+      "dsr_planned_trials": 9
+    },
+    {
+      "candidate_id": "CAND1-E4",
+      "entry_system": "RVOL_VWAP_PULLBACK_LONG",
+      "exit_variant": "E4",
+      "fixed_params": {
+        "L_rvol": "20",
+        "N_warm": "15"
+      },
+      "grid_params": {
+        "theta_rvol": ["2.0", "3.0", "4.0"],
+        "m_stop": ["1.0", "1.5", "2.0"]
+      },
+      "param_count": 4,
+      "grid_size": 9,
+      "stage1_priority": 2,
+      "dsr_planned_trials": 9
+    },
+    {
+      "candidate_id": "CAND3-E0",
+      "entry_system": "AM_PM_SESSION_CONTINUATION_MOMENTUM",
+      "exit_variant": "E0",
+      "fixed_params": {
+        "theta_min": "0.015",
+        "theta_max": "0.060",
+        "W_PM": "30",
+        "k_stop": "0.50"
+      },
+      "grid_params": {},
+      "param_count": 4,
+      "grid_size": 1,
+      "stage1_priority": 1,
+      "dsr_planned_trials": 1
+    }
+  ],
+  "excluded_not_registered": [
+    {
+      "id": "CAND2",
+      "name": "パニックリバーサル",
+      "reason": "横断判定で不採用",
+      "fm_tags": {
+        "primary": "FM-6",
+        "secondary": "FM-5"
+      },
+      "dsr_counted": 0
+    },
+    {
+      "id": "CAND3-E4",
+      "name": "前場→後場セッション継続モメンタム x E4",
+      "reason": "構造的不両立 (E4 は前場強制決済のため後場エントリーと両立しない) で事前除外",
+      "fm_tags": {},
+      "dsr_counted": 0
+    },
+    {
+      "id": "CAND4",
+      "name": "ギャップ後初押し",
+      "reason": "横断判定で不採用",
+      "fm_tags": {
+        "primary": "FM-6",
+        "secondary": "FM-4"
+      },
+      "dsr_counted": 0
+    }
+  ]
+}

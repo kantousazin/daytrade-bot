@@ -1,0 +1,39 @@
+{
+  "default_execution_method": {
+    "method_id": "market_next_real_bar_open_sor",
+    "components": {
+      "entry": "next_real_bar_open_market",
+      "stop": "stop_first_market",
+      "forced_exit_e0": "1520_market",
+      "forced_exit_e4": "1120_market"
+    }
+  },
+  "stage12_rule": {
+    "execution_method_count": 1,
+    "cartesian_product_forbidden": true,
+    "trial_formula": "K x 2 x M (M=1 frozen during Stage1/2)",
+    "exit_variants": [
+      "E0",
+      "E4"
+    ]
+  },
+  "safety_device_exemption": {
+    "requirements": [
+      "backtest_invariance",
+      "no_pnl_tuning",
+      "tail_only_activation",
+      "no_ab_comparison"
+    ],
+    "all_required": true,
+    "dsr_trials_added": 0
+  },
+  "execution_change_accounting": {
+    "scope": "final_selected_candidates_only",
+    "alternatives_preregistered_single": true,
+    "dsr_addition": "number_of_alternatives_actually_evaluated",
+    "ledger_kind": "candidate_eval",
+    "oos_open_max_total": 4,
+    "oos_open_max_per_family": 2,
+    "oos_evaluation_consumes_open_quota": true
+  }
+}

@@ -15,20 +15,62 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from daytrade_bot.config import CostConfig  # noqa: E402
 from daytrade_bot.g1_runner import (  # noqa: E402
-    LAYER_OOS, LAYER_TRAIN, LAYER_VALIDATION, G1Report, LayerMetrics,
-    OosOpenLimitExceeded, OosVault, compute_metrics, cost2x_config, evaluate_g1,
-    open_and_run_oos, open_and_run_oos_full,
+    LAYER_OOS, LAYER_TRAIN, LAYER_VALIDATION, G1Check, G1Report, LayerMetrics,
+    OosOpenLimitExceeded, OosVault, compute_metrics, cost2x_config,
+    evaluate_g1 as _evaluate_g1_impl,
+    evaluate_stage2_sensitivity, open_and_run_oos, open_and_run_oos_full,
     sensitivity_variants, split_layers,
 )
 from daytrade_bot.replay import (  # noqa: E402
     AmbiguityFlag, ReplayResult, ReplayTrade, ExitReason,
 )
 from daytrade_bot.strategy_orb import OrbParams  # noqa: E402
+from daytrade_bot.trial_ledger import TrialLedger  # noqa: E402
 from datetime import datetime, time  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
 JST = ZoneInfo("Asia/Tokyo")
 CAP = Decimal("1000000")
+
+# EIN-4 で evaluate_g1 の digest 三つ組が必須になったため、本ファイルの
+# 合否テストは固定の合成三つ組を補うラッパー経由で呼ぶ (必須化自体の
+# 検証は test_ein4_g1_report_wiring.py が本番関数を直接呼んで行う)。
+from daytrade_bot.ein4_digest_gate import EvaluationDigests  # noqa: E402
+
+_TEST_DIGESTS = EvaluationDigests("a" * 64, "b" * 64, "c" * 64)
+DIGEST_A, DIGEST_B = "a" * 64, "d" * 64
+_DIGEST_KW = dict(aux_dataset_digest="b" * 64, rolls_digest="c" * 64)
+# EIN-5①: OosVault._open は試行キー3欄を既定値なしで必須にした。
+_OPEN_KW = dict(_DIGEST_KW, evaluator_hash="e", rule_spec_hash="r",
+                candidate_id=None)
+
+
+def evaluate_g1(**kw):
+    kw.setdefault("dataset_digest", _TEST_DIGESTS.dataset_digest)
+    kw.setdefault("aux_dataset_digest", _TEST_DIGESTS.aux_dataset_digest)
+    kw.setdefault("rolls_digest", _TEST_DIGESTS.rolls_digest)
+    # 既存の合否テストが開封番号で意図を示す場合は、同じ三つ組・番号・
+    # 試行キーの合成金庫記録へ変換する。記録なし／不一致の拒否は専用
+    # テストが本番関数を直接呼んで検証する。
+    if "oos_open_record" in kw or (
+            "oos_open_index_total" in kw or "oos_open_index_family" in kw):
+        kw.setdefault("evaluator_hash", "e")
+        kw.setdefault("rule_spec_hash", "r")
+    if "oos_open_record" not in kw and (
+            "oos_open_index_total" in kw or "oos_open_index_family" in kw):
+        kw["oos_open_record"] = {
+            "kind": "oos_unseal", "strategy_family": "orb",
+            "open_index_total": kw.get("oos_open_index_total"),
+            "open_index_family": kw.get("oos_open_index_family"),
+            "opened_at": "2026-12-16T00:00:00+09:00",
+            "dataset_digest": kw["dataset_digest"],
+            "aux_dataset_digest": kw["aux_dataset_digest"],
+            "rolls_digest": kw["rolls_digest"],
+            "evaluator_hash": kw["evaluator_hash"],
+            "rule_spec_hash": kw["rule_spec_hash"],
+            "candidate_id": kw.get("candidate_id"),
+        }
+    return _evaluate_g1_impl(**kw)
 
 
 def months_dates(n_months: int, start: date = date(2024, 12, 2)) -> list[date]:
@@ -171,31 +213,31 @@ class TestOosVault(unittest.TestCase):
         # 退行: OOS開封上限 (系統2回/全体4回) を超えて開封できると赤
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "ledger.jsonl")
-            vault.open("digestA", "orb")
-            vault.open("digestA", "orb")
+            vault._open(DIGEST_A, "orb", **_OPEN_KW)
+            vault._open(DIGEST_A, "orb", **_OPEN_KW)
             with self.assertRaises(OosOpenLimitExceeded):
-                vault.open("digestA", "orb")
-            vault.open("digestA", "vwap")
-            vault.open("digestA", "vwap")
+                vault._open(DIGEST_A, "orb", **_OPEN_KW)
+            vault._open(DIGEST_A, "vwap", **_OPEN_KW)
+            vault._open(DIGEST_A, "vwap", **_OPEN_KW)
             with self.assertRaises(OosOpenLimitExceeded):
-                vault.open("digestA", "panic")
+                vault._open(DIGEST_A, "panic", **_OPEN_KW)
 
     def test_open_is_append_only_recorded_before_return(self):
         # 退行: 開封記録が台帳に残らない (不可逆ログ漏れ) と赤
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "ledger.jsonl"
             vault = OosVault(path)
-            rec = vault.open("digestA", "orb")
+            rec = vault._open(DIGEST_A, "orb", **_OPEN_KW)
             self.assertEqual(rec["open_index_total"], 1)
-            self.assertEqual(OosVault(path).open_count("digestA"), 1)
-            self.assertEqual(OosVault(path).open_count("digestA", "orb"), 1)
-            self.assertEqual(OosVault(path).open_count("digestB"), 0)
+            self.assertEqual(OosVault(path).open_count(DIGEST_A), 1)
+            self.assertEqual(OosVault(path).open_count(DIGEST_A, "orb"), 1)
+            self.assertEqual(OosVault(path).open_count(DIGEST_B), 0)
 
     def test_empty_digest_rejected(self):
         # 退行: digest なしで開封できると赤 (開封規律の素通り)
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(ValueError):
-                OosVault(Path(td) / "l.jsonl").open("", "orb")
+                OosVault(Path(td) / "l.jsonl")._open("", "orb", **_OPEN_KW)
 
 
 class TestEvaluateG1(unittest.TestCase):
@@ -289,10 +331,12 @@ class TestReviewFixes20261208(unittest.TestCase):
     def test_empty_sensitivity_is_unevaluated_not_pass(self):
         # 退行: sensitivity=[] が「全パターン合格」に化けると赤 (BLOCKER-1)
         rep = evaluate_g1(capital_c2=CAP, oos=metrics(), oos_cost2x=metrics(),
-                          sensitivity=[], oos_open_index_total=1)
+                          sensitivity=[], oos_open_index_total=1,
+                          oos_open_index_family=1)
         s = [c for c in rep.checks if c.name == "parameter_sensitivity_pm20"][0]
         self.assertIsNone(s.passed)
-        self.assertFalse(rep.passed)
+        self.assertEqual(s.kind, "diagnostic")
+        self.assertTrue(rep.has_unevaluated_diagnostics)
 
     def test_sensitivity_variant_set_mismatch_fails(self):
         # 退行: 中心1件だけの感度結果で網羅性チェックを素通りすると赤 (BLOCKER-1)
@@ -343,25 +387,25 @@ class TestReviewFixes20261208(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "l.jsonl")
             with self.assertRaises(ValueError):
-                vault.open("   ", "orb")
+                vault._open("   ", "orb", **_OPEN_KW)
             with self.assertRaises(ValueError):
-                vault.open("digestA", "  ")
+                vault._open(DIGEST_A, "  ", **_OPEN_KW)
 
     def test_vault_ignores_non_unseal_records_in_count(self):
         # 退行: 別種レコード混入で開封カウントが膨らみ誤遮断すると赤 (MAJOR-4)
         import json as _json
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "l.jsonl"
-            path.write_text(_json.dumps({"kind": "note", "dataset_digest": "dA"}) + "\n",
+            path.write_text(_json.dumps({"kind": "note", "dataset_digest": DIGEST_A}) + "\n",
                             encoding="utf-8")
             vault = OosVault(path)
-            self.assertEqual(vault.open_count("dA"), 0)
-            rec = vault.open("dA", "orb")
+            self.assertEqual(vault.open_count(DIGEST_A), 0)
+            rec = vault._open(DIGEST_A, "orb", **_OPEN_KW)
             self.assertEqual(rec["open_index_total"], 1)
 
     def test_empty_checks_report_is_not_passed(self):
         # 退行: checks 空のレポートが vacuous truth で合格になると赤 (MINOR-6)
-        self.assertFalse(G1Report(checks=()).passed)
+        self.assertFalse(G1Report(checks=(), evaluation_digests=_TEST_DIGESTS).passed)
 
     def test_nonpositive_capital_rejected(self):
         # 退行: capital_c2<=0 で DD 判定が無効化されると赤 (MINOR-6)
@@ -439,11 +483,11 @@ class TestFixReview20261208(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "l.jsonl")
             with self.assertRaises(ValueError):
-                vault.open("digestA ", "orb")
+                vault._open(DIGEST_A + " ", "orb", **_OPEN_KW)
             with self.assertRaises(ValueError):
-                vault.open("digestA", " orb")
+                vault._open(DIGEST_A, " orb", **_OPEN_KW)
             with self.assertRaises(ValueError):
-                vault.open_count(" digestA")
+                vault.open_count(" " + DIGEST_A)
 
     def test_negative_drawdown_and_contribution_fail(self):
         # 退行: 負の最大DD・銘柄寄与率 (異常入力) が合格側に倒れると赤 (MINOR-4)
@@ -456,7 +500,7 @@ class TestFixReview20261208(unittest.TestCase):
                           oos=metrics(top_symbol_contribution=Decimal("-0.1")),
                           oos_cost2x=metrics(), sensitivity=[],
                           oos_open_index_total=1, oos_open_index_family=1)
-        self.assertFalse(self._check(rep, "oos_trimmed_and_concentration").passed)
+        self.assertFalse(self._check(rep, "oos_symbol_concentration").passed)
 
     def test_infinite_capital_rejected(self):
         # 退行: capital_c2=Infinity で DD 判定が常時合格になると赤 (MINOR-4)
@@ -476,6 +520,24 @@ class TestFixReview20261208(unittest.TestCase):
         # 退行: 倍率2の設定へ cost2x を再適用し黙って上書きすると赤 (MINOR-5)
         with self.assertRaises(ValueError):
             cost2x_config(CostConfig(cost_multiplier=Decimal("2")))
+
+
+def _seed_sp12_candidate(ledger, **kw):
+    # SP-12/SP-13 L1: OOS受入可能なISは 1 -> 1.5(detail付き) -> 2(validation_ok単独＋gate_codes=[stage2_gate_ok])
+    ledger.record("candidate_eval", stage=1, outcome="completed", **kw)
+    ledger.record("candidate_eval", stage=1.5, outcome="completed",
+                  futility_detail={"passed": True}, **kw)
+    rec = ledger.record(
+        "candidate_eval", stage=2, outcome="completed",
+        stage2_detail={"validation_codes": ["validation_ok"],
+                       "sharpe_basis": "is_train_daily_return_mean_over_sample_sd_v1",
+                       "sharpe_observations": 20,
+                       "gate_codes": ["stage2_gate_ok"]}, **kw)
+    # SP-15 L1: OOS受入(e) のため正規の集合ゲート行も書く (迂回口なし)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from sp15_gate_helper import gate_after_seed
+    gate_after_seed(ledger, kw)
+    return rec
 
 
 class TestFix2Review20261208(unittest.TestCase):
@@ -505,15 +567,20 @@ class TestFix2Review20261208(unittest.TestCase):
                          prev_closes={"11111": Decimal("1000")})
                 for d in (date(2026, 11, 2), date(2026, 11, 4))]
 
-    def _run_kwargs(self):
+    def _run_kwargs(self, td):
         from daytrade_bot.replay import EngineConfig, G1MathConfig, LockedSizingParams
+        ledger = TrialLedger(Path(td) / "trial.jsonl")
+        _seed_sp12_candidate(ledger, dataset_digest=DIGEST_A,
+                             evaluator_hash="e", rule_spec_hash="r",
+                             strategy_family="orb", **_DIGEST_KW)
         return dict(
+            trial_ledger=ledger, evaluator_hash="e", rule_spec_hash="r",
             math_cfg=G1MathConfig(capital_c2=CAP, loss_streak_k=6,
                                   min_subuniverse_size=1),
             locked=LockedSizingParams(r_trade=Decimal("2500"),
                                       alpha_stop_p75=Decimal("0.02"),
                                       p_max=Decimal("1250")),
-            engine_cfg=EngineConfig(volume_participation_rate=None))
+            engine_cfg=EngineConfig(volume_participation_rate=None), **_DIGEST_KW)
 
     def test_full_consumes_exactly_one_slot_and_feeds_evaluate_g1(self):
         # 退行: full 実行で開封枠を複数回消費する／戻り値が evaluate_g1 に
@@ -521,16 +588,15 @@ class TestFix2Review20261208(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "l.jsonl")
             record, m, m2x, sens = open_and_run_oos_full(
-                vault, "digestA", "orb", self._days(), **self._run_kwargs())
-            self.assertEqual(vault.open_count("digestA"), 1)
+                vault, DIGEST_A, "orb", self._days(), **self._run_kwargs(td))
+            self.assertEqual(vault.open_count(DIGEST_A), 1)
             self.assertEqual(record["open_index_total"], 1)
             self.assertEqual(record["open_index_family"], 1)
             self.assertEqual(len(sens), len(sensitivity_variants(OrbParams())))
             rep = evaluate_g1(
                 capital_c2=CAP, oos=m, oos_cost2x=m2x, sensitivity=sens,
                 sensitivity_base=OrbParams(),
-                oos_open_index_total=record["open_index_total"],
-                oos_open_index_family=record["open_index_family"])
+                oos_open_record=record)
             c = [x for x in rep.checks if x.name == "oos_open_recorded"][0]
             self.assertTrue(c.passed)
 
@@ -541,34 +607,34 @@ class TestFix2Review20261208(unittest.TestCase):
             vault = OosVault(Path(td) / "l.jsonl")
             with self.assertRaises(ValueError):
                 open_and_run_oos_full(
-                    vault, "digestA", "orb", self._days(),
+                    vault, DIGEST_A, "orb", self._days(),
                     cost_cfg=CostConfig(cost_multiplier=Decimal("2")),
-                    **self._run_kwargs())
-            self.assertEqual(vault.open_count("digestA"), 0)
+                    **self._run_kwargs(td))
+            self.assertEqual(vault.open_count(DIGEST_A), 0)
 
     def test_full_rejects_empty_days_without_consuming_slot(self):
         # 退行: days 空で開封してから失敗し開封枠を浪費すると赤 (MINOR-1)
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "l.jsonl")
             with self.assertRaises(ValueError):
-                open_and_run_oos_full(vault, "digestA", "orb", [],
-                                      **self._run_kwargs())
-            self.assertEqual(vault.open_count("digestA"), 0)
+                open_and_run_oos_full(vault, DIGEST_A, "orb", [],
+                                      **self._run_kwargs(td))
+            self.assertEqual(vault.open_count(DIGEST_A), 0)
 
     def test_single_rejects_empty_days_without_consuming_slot(self):
         # 退行: open_and_run_oos でも days 空で開封枠を浪費すると赤 (MINOR-1)
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "l.jsonl")
             with self.assertRaises(ValueError):
-                open_and_run_oos(vault, "digestA", "orb", [], **self._run_kwargs())
-            self.assertEqual(vault.open_count("digestA"), 0)
+                open_and_run_oos(vault, DIGEST_A, "orb", [], **self._run_kwargs(td))
+            self.assertEqual(vault.open_count(DIGEST_A), 0)
 
     def test_vault_rejects_non_string_keys(self):
         # 退行: 非文字列キーが AttributeError で落ち fail-closed にならないと赤 (MINOR-3)
         with tempfile.TemporaryDirectory() as td:
             vault = OosVault(Path(td) / "l.jsonl")
             with self.assertRaises(ValueError):
-                vault.open(123, "orb")  # type: ignore[arg-type]
+                vault._open(123, "orb", **_OPEN_KW)  # type: ignore[arg-type]
             with self.assertRaises(ValueError):
                 vault.open_count(123)  # type: ignore[arg-type]
 
@@ -579,11 +645,217 @@ class TestFix2Review20261208(unittest.TestCase):
         rep_some = evaluate_g1(capital_c2=CAP, oos=metrics(), oos_cost2x=metrics(),
                                sensitivity=[], oos_open_index_total=1,
                                oos_open_index_family=1)
-        for name in ("oos_drawdown", "oos_trimmed_and_concentration",
-                     "oos_ambiguous_ratio"):
+        for name in ("oos_drawdown", "oos_ex_top3_days", "oos_ambiguous_ratio",
+                     "oos_trimmed_profit", "oos_symbol_concentration"):
             t_none = [c.threshold for c in rep_none.checks if c.name == name][0]
             t_some = [c.threshold for c in rep_some.checks if c.name == name][0]
             self.assertEqual(t_none, t_some, name)
+
+
+class TestSp2GateDiagnosticSplit(unittest.TestCase):
+    """SP-2: G1 合否ゲート6項目 (+前提) と診断3項目の分離・新指標・Stage2感度ゲートのテスト。"""
+
+    def _check(self, rep: G1Report, name: str) -> G1Check:
+        return [c for c in rep.checks if c.name == name][0]
+
+    def _passing_sens(self) -> list[tuple[OrbParams, LayerMetrics]]:
+        return [
+            (p, metrics(net_profit=Decimal("100"), profit_factor=Decimal("1.10")))
+            for p in sensitivity_variants(OrbParams())
+        ]
+
+    def test_all_three_diagnostics_failing_still_passes_g1(self):
+        # 退行: 診断3項目 (トリム・銘柄集中・OOS感度) の不合格が G1 合否を落とすと赤
+        sens = self._passing_sens()
+        sens[0] = (sens[0][0], metrics(net_profit=Decimal("-10"),
+                                       profit_factor=Decimal("0.95")))
+        oos = metrics(
+            trimmed_net_profit=Decimal("-500"),
+            top_symbol_contribution=Decimal("0.85"),
+            top_symbol_gross_profit_contribution=Decimal("0.60"),
+            symbol_net_hhi=Decimal("0.55"),
+        )
+        rep = evaluate_g1(
+            capital_c2=CAP,
+            oos=oos,
+            oos_cost2x=metrics(net_profit=Decimal("5000"), profit_factor=Decimal("1.10")),
+            sensitivity=sens,
+            sensitivity_base=OrbParams(),
+            oos_open_index_total=1,
+            oos_open_index_family=1,
+        )
+        self.assertTrue(rep.passed)
+        self.assertFalse(rep.has_unevaluated)
+        # SP-3 診断を添付していないため True (診断3項目自体が評価済みであることは
+        # 下のループの passed is False で確認する。SP-3 併記は test_sp3_g1_wiring.py)
+        self.assertTrue(rep.has_unevaluated_diagnostics)
+
+        diag_names = (
+            "oos_trimmed_profit",
+            "oos_symbol_concentration",
+            "parameter_sensitivity_pm20",
+        )
+        for name in diag_names:
+            c = self._check(rep, name)
+            self.assertEqual(c.kind, "diagnostic", name)
+            self.assertIs(c.passed, False, name)
+
+        conc = self._check(rep, "oos_symbol_concentration")
+        self.assertIn("top_symbol=0.85", conc.value)
+        self.assertIn("top_symbol_gp=0.60", conc.value)
+        self.assertIn("symbol_net_hhi=0.55", conc.value)
+
+        d = rep.to_dict()
+        self.assertTrue(d["passed"])
+        by_name = {c["name"]: c for c in d["checks"]}
+        for name in diag_names:
+            self.assertEqual(by_name[name]["kind"], "diagnostic")
+            self.assertIs(by_name[name]["passed"], False)
+
+    def test_unevaluated_diagnostics_tracked_separately_from_gates(self):
+        # 退行: 診断未評価 (sensitivity=None/[]) で G1 不合格や has_unevaluated=True になると赤
+        for sens in (None, []):
+            with self.subTest(sensitivity=sens):
+                rep = evaluate_g1(
+                    capital_c2=CAP,
+                    oos=metrics(),
+                    oos_cost2x=metrics(net_profit=Decimal("5000"),
+                                       profit_factor=Decimal("1.10")),
+                    sensitivity=sens,
+                    oos_open_index_total=1,
+                    oos_open_index_family=1,
+                )
+                self.assertTrue(rep.passed)
+                self.assertFalse(rep.has_unevaluated)
+                self.assertTrue(rep.has_unevaluated_diagnostics)
+                s = self._check(rep, "parameter_sensitivity_pm20")
+                self.assertIsNone(s.passed)
+                self.assertEqual(s.kind, "diagnostic")
+                d = rep.to_dict()
+                self.assertFalse(d["has_unevaluated"])
+                self.assertTrue(d["has_unevaluated_diagnostics"])
+
+    def test_each_of_six_gates_individually_fails_g1(self):
+        # 退行: 合否ゲート6項目のいずれか1つでも合否判定から外れると赤
+        sens = self._passing_sens()
+        base_cost2x = metrics(net_profit=Decimal("5000"), profit_factor=Decimal("1.10"))
+        cases = [
+            ("oos_sample_size",
+             dict(oos=metrics(round_trips=149), oos_cost2x=base_cost2x)),
+            ("oos_profitability",
+             dict(oos=metrics(profit_factor=Decimal("1.24")), oos_cost2x=base_cost2x)),
+            ("oos_profitability",
+             dict(oos=metrics(net_profit=Decimal("-1"), profit_factor=Decimal("1.30")),
+                  oos_cost2x=base_cost2x)),
+            ("oos_cost2x_resistance",
+             dict(oos=metrics(), oos_cost2x=metrics(profit_factor=Decimal("1.09")))),
+            ("oos_cost2x_resistance",
+             dict(oos=metrics(),
+                  oos_cost2x=metrics(net_profit=Decimal("-1"),
+                                     profit_factor=Decimal("1.20")))),
+            ("oos_drawdown",
+             dict(oos=metrics(max_drawdown=Decimal("80000")), oos_cost2x=base_cost2x)),
+            ("oos_ex_top3_days",
+             dict(oos=metrics(net_excluding_top3_days=Decimal("0")),
+                  oos_cost2x=base_cost2x)),
+            ("oos_ambiguous_ratio",
+             dict(oos=metrics(ambiguous_ratio=Decimal("0.1501")),
+                  oos_cost2x=base_cost2x)),
+        ]
+        for expected_failed_gate, overrides in cases:
+            with self.subTest(gate=expected_failed_gate, overrides=overrides):
+                rep = evaluate_g1(
+                    capital_c2=CAP,
+                    sensitivity=sens,
+                    sensitivity_base=OrbParams(),
+                    oos_open_index_total=1,
+                    oos_open_index_family=1,
+                    **overrides,
+                )
+                self.assertFalse(rep.passed)
+                gates = [c for c in rep.checks if c.kind == "gate"]
+                self.assertEqual(len(gates), 7)  # 前提1 + 定量ゲート6
+                failed = [c.name for c in gates if c.passed is not True]
+                self.assertEqual(failed, [expected_failed_gate])
+
+    def test_gross_profit_contribution_and_symbol_net_hhi_hand_calculated(self):
+        # 退行: 総利益比・銘柄純益HHIの手計算値または算出不能時の None 返却が崩れると赤
+        # 銘柄1111: +100, -40 => 純益 +60, 総利益 +100
+        # 銘柄2222: +40       => 純益 +40, 総利益 +40
+        # 銘柄3333: +60, -110 => 純益 -50, 総利益 +60
+        # 全体純益 = +50, 全体総利益 = +200, 勝ち銘柄純益合計 = 60 + 40 = 100
+        # 純益寄与 = 60 / 50 = 1.2
+        # 総利益比 = 100 / 200 = 0.5
+        # 勝ち銘柄純益HHI = (60/100)^2 + (40/100)^2 = 0.36 + 0.16 = 0.52
+        trades = [
+            trade("1111", date(2026, 1, 5), "100"),
+            trade("1111", date(2026, 1, 6), "-40"),
+            trade("2222", date(2026, 1, 7), "40"),
+            trade("3333", date(2026, 1, 8), "60"),
+            trade("3333", date(2026, 1, 9), "-110"),
+        ]
+        m = compute_metrics(result_of(trades), CAP)
+        self.assertEqual(m.top_symbol_contribution, Decimal("1.2"))
+        self.assertEqual(m.top_symbol_gross_profit_contribution, Decimal("0.5"))
+        self.assertEqual(m.symbol_net_hhi, Decimal("0.52"))
+
+        # 全敗: 総利益=0・勝ち銘柄なし => 3指標とも None
+        loss_only = compute_metrics(
+            result_of([trade("1111", date(2026, 1, 5), "-50")]), CAP)
+        self.assertIsNone(loss_only.top_symbol_contribution)
+        self.assertIsNone(loss_only.top_symbol_gross_profit_contribution)
+        self.assertIsNone(loss_only.symbol_net_hhi)
+
+        # 勝ちトレードあり (総利益=50) だが銘柄純益は -30 <= 0 => 総利益比のみ 1、他は None
+        net_neg_with_win = compute_metrics(
+            result_of([
+                trade("1111", date(2026, 1, 5), "50"),
+                trade("1111", date(2026, 1, 6), "-80"),
+            ]),
+            CAP,
+        )
+        self.assertIsNone(net_neg_with_win.top_symbol_contribution)
+        self.assertEqual(net_neg_with_win.top_symbol_gross_profit_contribution, Decimal("1"))
+        self.assertIsNone(net_neg_with_win.symbol_net_hhi)
+
+    def test_stage2_sensitivity_gate(self):
+        # 退行: Stage2 感度ハードゲートが27通り網羅・PF>=1.10・未入力fail-closedを検証しないと赤
+        base = OrbParams()
+        sens_ok = self._passing_sens()
+        ok = evaluate_stage2_sensitivity(sens_ok, sensitivity_base=base)
+        self.assertEqual(ok.kind, "gate")
+        self.assertIs(ok.passed, True)
+
+        # 1パターンでも PF < 1.10 または net <= 0 なら不合格
+        sens_low_pf = list(sens_ok)
+        sens_low_pf[0] = (sens_low_pf[0][0],
+                          metrics(net_profit=Decimal("100"), profit_factor=Decimal("1.09")))
+        self.assertIs(
+            evaluate_stage2_sensitivity(sens_low_pf, sensitivity_base=base).passed, False)
+
+        sens_neg_net = list(sens_ok)
+        sens_neg_net[0] = (sens_neg_net[0][0],
+                           metrics(net_profit=Decimal("0"), profit_factor=Decimal("1.50")))
+        self.assertIs(
+            evaluate_stage2_sensitivity(sens_neg_net, sensitivity_base=base).passed, False)
+
+        # 空リスト・None・base欠落・欠損・重複はいずれも passed=False (None ではなく fail-closed)
+        self.assertIs(evaluate_stage2_sensitivity(None, sensitivity_base=base).passed, False)
+        self.assertIs(evaluate_stage2_sensitivity([], sensitivity_base=base).passed, False)
+        self.assertIs(evaluate_stage2_sensitivity(sens_ok, sensitivity_base=None).passed, False)
+        self.assertIs(
+            evaluate_stage2_sensitivity(sens_ok[:-1], sensitivity_base=base).passed, False)
+        self.assertIs(
+            evaluate_stage2_sensitivity(sens_ok + [sens_ok[0]], sensitivity_base=base).passed,
+            False)
+
+    def test_diagnostic_only_report_and_invalid_kind_fail_closed(self):
+        # 退行: gate 0件の G1Report が vacuous truth で合格になったり不正 kind が通ると赤
+        rep = G1Report(checks=(G1Check("d", True, "1", "1", kind="diagnostic"),),
+                       evaluation_digests=_TEST_DIGESTS)
+        self.assertFalse(rep.passed)
+        with self.assertRaises(ValueError):
+            G1Check("bad", True, "1", "1", kind="typo")
 
 
 if __name__ == "__main__":

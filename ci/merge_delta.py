@@ -22,13 +22,20 @@ root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd()
 cache_dir = root / "data" / "cache" / "minute"
 cache_dir.mkdir(parents=True, exist_ok=True)
 
+# ローカル manifest は tar 展開より前に読み込むこと。delta tar には
+# Actions 側 manifest.json が含まれており、先に展開するとローカルの
+# manifest が delta 側で上書きされ、既存エントリが全て失われる
+# (2026-12-09 run 48090459410 のマージで実際に発生し復旧した)。
+local = load_manifest(cache_dir)
+
 tar_path = artifact / "minute-delta.tar.gz"
 if tar_path.exists():
     with tarfile.open(tar_path) as tf:
-        tf.extractall(cache_dir, filter="data")
+        members = [m for m in tf.getmembers()
+                   if Path(m.name).name != "manifest.json"]
+        tf.extractall(cache_dir, members=members, filter="data")
 
 remote = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
-local = load_manifest(cache_dir)
 before = len(local["files"])
 added = 0
 for key, info in remote.get("files", {}).items():

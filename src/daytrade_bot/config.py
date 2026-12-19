@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import time
+from datetime import date, time
 from decimal import Decimal
 
 # --- 現物限定 (2026-12-07 ユーザー裁定・恒常ルール) ---
@@ -49,12 +49,18 @@ class RiskConfig:
     force_close_at: time = time(15, 20)
     flat_confirm_at: time = time(15, 23)     # 15:25プレ・クロージング前にノーポジ確認完了
     kill_file: str | None = None             # 指定時、このファイルが存在すれば全発注停止
+    # PH-1: 同時保有上限 Npos (ポートフォリオヒート H_max = min(Npos×R, 2R) の算出に使う)
+    max_positions_npos: int = 2
 
     def __post_init__(self) -> None:
         if not CASH_ONLY or not self.cash_only:
             raise ValueError("cash_only is permanently enforced and cannot be disabled")
         if self.equity <= 0:
             raise ValueError("equity must be positive")
+        if (isinstance(self.max_positions_npos, bool)
+                or not isinstance(self.max_positions_npos, int)
+                or self.max_positions_npos < 1):
+            raise ValueError("max_positions_npos must be an int >= 1")
         checks = [
             (self.per_trade_risk_rate, HARD_MAX_PER_TRADE_RISK, "per_trade_risk_rate"),
             (self.daily_loss_rate, HARD_MAX_DAILY_LOSS, "daily_loss_rate"),
@@ -94,12 +100,21 @@ class RiskConfig:
         return self.equity * self.max_gross_rate
 
 
+# CM-1 / コストモデル M1: 片道コストの下限率 (5.0bps)。
+# 片道コスト = max(tick_size × slippage_ticks, price × ONE_WAY_COST_FLOOR_RATE) × cost_multiplier。
+# TOPIX500 の細かい呼値 (例: 1000円以下で0.1円) ではティック基準だけだと片道コストが
+# 価格比で過小になるため、価格比 5.0bps を下限として保守側に寄せる。
+ONE_WAY_COST_FLOOR_RATE: Decimal = _d("0.0005")
+
+
 @dataclass(frozen=True)
 class CostConfig:
     """バックテスト用コスト前提 (VERIFY/REPORT準拠)."""
     slippage_ticks: int = 2                  # 往復ではなく片道あたりの想定スリッページ (ティック)
     commission_per_order_yen: Decimal = _d("0")  # SOR前提0円。ただし設定可能
     cost_multiplier: Decimal = _d("1")       # G1判定時は 2 を指定して2倍負荷で評価する
+    # CM-1 / M1: 片道コストの価格比下限 (既定 5.0bps = ONE_WAY_COST_FLOOR_RATE)
+    one_way_cost_floor_rate: Decimal = ONE_WAY_COST_FLOOR_RATE
 
 
 # J-Quants 銘柄マスタの ScaleCat のうち TOPIX500 構成銘柄（TOPIX100 + TOPIX Mid400）に該当する区分
@@ -135,18 +150,29 @@ _JPX_TICK_OVER_50M_TOPIX500: Decimal = _d("10000")
 _JPX_TICK_OVER_50M_OTHER: Decimal = _d("100000")
 
 
+# 2027-03-01 から呼値制度が流動性指標ベースへ変更予定。新制度表は未確定のため未登録で、
+# この日以後の on_date を指定した tick_size は旧表へ黙って倒さず ValueError で fail-closed する。
+TICK_REGIME_SWITCH_DATE: date = date(2027, 3, 1)
+
+
 def is_topix500_scale_category(scale_cat: str | None) -> bool:
     """J-Quants の ScaleCat が TOPIX500 構成銘柄か判定する。"""
     return scale_cat is not None and scale_cat in TOPIX500_SCALE_CATEGORIES
 
 
-def tick_size(price: Decimal, *, is_topix500: bool = False) -> Decimal:
+def tick_size(price: Decimal, *, is_topix500: bool = False,
+              on_date: date | None = None) -> Decimal:
     """東証（内国株）の呼値の単位を JPX 公式表に基づき返す。
 
     既定は「その他の銘柄」（is_topix500=False）とし、従来の1引数呼び出しとの
     後方互換および保守的なコスト評価を維持する。
-    2027年3月1日からの流動性指標ベースへの制度変更は未反映。
+    on_date: 評価対象の営業日。TICK_REGIME_SWITCH_DATE (2027-03-01) 以後は新制度表が
+    未登録のため ValueError (fail-closed)。None または境界前は現行表を使う。
     """
+    if on_date is not None and on_date >= TICK_REGIME_SWITCH_DATE:
+        raise ValueError(
+            f"tick regime for {on_date.isoformat()} is not registered "
+            f"(new JPX tick rules from {TICK_REGIME_SWITCH_DATE.isoformat()})")
     if not price.is_finite() or price <= 0:
         raise ValueError(f"price must be a finite positive Decimal, got {price!r}")
 

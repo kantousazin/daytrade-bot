@@ -1,0 +1,58 @@
+{
+  "strategy_family": "ORB-RANGE-WINDOW",
+  "planned_dsr_trials": 4,
+  "candidates": [
+    {
+      "candidate_id": "ORB-W05-E0",
+      "entry_system": "ORB-W05",
+      "exit_variant": "E0",
+      "continuous_params": {
+        "range_minutes": "5",
+        "volume_multiplier": "1.5",
+        "stop_fraction": "0.5"
+      },
+      "param_count_including_identifier": 4,
+      "dsr_counted": true,
+      "rule_spec_hash": "b2f7dbc3c592276a946cb7caa5794d356d5120d6797f7981bae824aeda1bfefc"
+    },
+    {
+      "candidate_id": "ORB-W05-E4",
+      "entry_system": "ORB-W05",
+      "exit_variant": "E4",
+      "continuous_params": {
+        "range_minutes": "5",
+        "volume_multiplier": "1.5",
+        "stop_fraction": "0.5"
+      },
+      "param_count_including_identifier": 4,
+      "dsr_counted": true,
+      "rule_spec_hash": "ebf38d1b8e2ade20ef705aecfb238362cfaeab92f97169e7eee1d5cc6e344414"
+    },
+    {
+      "candidate_id": "ORB-W30-E0",
+      "entry_system": "ORB-W30",
+      "exit_variant": "E0",
+      "continuous_params": {
+        "range_minutes": "30",
+        "volume_multiplier": "1.5",
+        "stop_fraction": "0.5"
+      },
+      "param_count_including_identifier": 4,
+      "dsr_counted": true,
+      "rule_spec_hash": "d852436be4c0ba02e0661637cf461536b440747fa811ba87e8d0c75ba53e840a"
+    },
+    {
+      "candidate_id": "ORB-W30-E4",
+      "entry_system": "ORB-W30",
+      "exit_variant": "E4",
+      "continuous_params": {
+        "range_minutes": "30",
+        "volume_multiplier": "1.5",
+        "stop_fraction": "0.5"
+      },
+      "param_count_including_identifier": 4,
+      "dsr_counted": true,
+      "rule_spec_hash": "b7a1ac3b85089b248b4ee430647fbc2ba038634488c19a52b888e84e5e3c3678"
+    }
+  ]
+}

@@ -14,9 +14,10 @@
   - IPO ウォームアップ除外 (U-4追補): asof までの直近 warmup_lookback_days
     営業日のうち、バーが実在した営業日数が warmup_days 未満の銘柄は除外する
     (新規上場直後の銘柄を指標ウォームアップ不足として落とす)。
-  - Pmax サブユニバース: pmax 指定時のみ、asof 当日の生値終値 (調整前 C)
-    が pmax 以下の銘柄を selected から抽出する (P-1: 名目価格は生値バインド。
-    調整済み AdjC は使わない)。
+  - Pmax サブユニバース (UCAP-1): pmax 指定時のみ、共通
+    select_preopen_subuniverse() に asof 当日の生値終値 (調整前 C) を渡し、
+    全適格リストと45銘柄上限適用リスト、除外診断を導出する
+    (P-1: 調整済み AdjC は使わない)。月中は固定流用せず日次で再選択する。
 
 純粋関数 build_roll が中核で、入出力は全て引数で完結する (未来参照は
 構造的に不可能)。run_pit_rolls は J-Quants 取得と raw キャッシュ
@@ -31,12 +32,15 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 _DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 from .data_pipeline import Fetcher, _load_json, _save_json, project_root, to_local_code
+from .join_guard import index_unique
+from .subuniverse_selector import select_preopen_subuniverse
 from .universe import filter_universe
 
 PRIME_MARKET_CODE = "0111"
@@ -72,6 +76,14 @@ def _check_finite(value: float, field: str, code: str) -> float:
     if not math.isfinite(v):
         raise ValueError(f"{field} must be finite for {code}: {value!r}")
     return v
+
+
+def _norm_sector_field(value) -> str | None:
+    """S33/S33Nm を文字列へ正規化する。None・空白のみは欠損 (None)。"""
+    if value is None:
+        return None
+    s = str(value).strip()
+    return s or None
 
 
 def build_roll(master_rows: list[dict],
@@ -127,7 +139,9 @@ def build_roll(master_rows: list[dict],
     if len(set(local_codes)) != len(local_codes):
         raise ValueError("duplicate local code in population master rows")
     kept_local, dropped_local = filter_universe(local_codes)
-    by_local = {to_local_code(r["Code"]): r for r in population}
+    # m:1 結合ガード (D-1 ③): 上の重複チェックと同じく無言上書きを禁止する
+    by_local = index_unique(population, lambda r: to_local_code(r["Code"]),
+                              name="master population")
 
     dates_sorted = sorted(window_rows_by_date)
     if len(dates_sorted) < warmup_lookback_days or len(dates_sorted) < liquidity_days:
@@ -196,20 +210,41 @@ def build_roll(master_rows: list[dict],
     if not selected:
         raise ValueError("selected universe is empty")
 
+    # PH-2: 東証33業種 (S33/S33Nm) を asof 時点マスタからパススルーする。
+    # 欠損・空文字は None (選定からは落とさない。下流は sector33.sector_for で
+    # 銘柄ごとの独立コード UNKNOWN:<code_local> として扱う)。
     selected_entries = [
         {"code": by_local[c]["Code"], "code_local": c,
          "name": by_local[c].get("CoName", ""),
          "avg_trading_value_yen": va,
-         "close_asof_raw": close_asof.get(by_local[c]["Code"])}
+         "close_asof_raw": close_asof.get(by_local[c]["Code"]),
+         "sector33": _norm_sector_field(by_local[c].get("S33")),
+         "sector33_name": _norm_sector_field(by_local[c].get("S33Nm"))}
         for c, va in selected
     ]
-    subuniverse = None
+    subuniverse: list[str] | None = None
+    eligible_before_cap: list[str] | None = None
+    subuniverse_pmax_capped: list[str] | None = None
+    capped_out: list[str] = []
+    pmax_excluded: list[str] = []
     pmax_missing_close: list[str] = []
     if pmax is not None:
-        subuniverse = [e["code_local"] for e in selected_entries
-                       if e["close_asof_raw"] is not None and e["close_asof_raw"] <= pmax]
-        pmax_missing_close = sorted(e["code_local"] for e in selected_entries
-                                    if e["close_asof_raw"] is None)
+        # UCAP-1 / P-1: asof の生値終値のみを共通関数へ渡す。月初の
+        # 静的スナップショットなので持ち越しは空。月中営業日は d-1 終値と
+        # 持ち越しで日次再選択し、この45銘柄リストを固定流用しない。
+        selection = select_preopen_subuniverse(
+            [e["code_local"] for e in selected_entries],
+            {e["code_local"]: (Decimal(str(e["close_asof_raw"]))
+                               if e["close_asof_raw"] is not None else None)
+             for e in selected_entries},
+            Decimal(str(pmax)),
+        )
+        eligible_before_cap = list(selection.eligible_before_cap)
+        subuniverse = list(selection.eligible_before_cap)
+        subuniverse_pmax_capped = list(selection.registered)
+        capped_out = list(selection.capped_out)
+        pmax_excluded = list(selection.pmax_excluded)
+        pmax_missing_close = list(selection.pmax_missing_close)
     return {
         "asof": asof,
         "population_count": len(population),
@@ -218,8 +253,24 @@ def build_roll(master_rows: list[dict],
         "selected": selected_entries,
         "pmax": pmax,
         "subuniverse_pmax": subuniverse,
+        "eligible_before_cap": eligible_before_cap,
+        "subuniverse_pmax_capped": subuniverse_pmax_capped,
+        "capped_out": capped_out,
+        "pmax_excluded": pmax_excluded,
         "pmax_missing_close": pmax_missing_close,
     }
+
+
+def truncate_window_rows(window_rows_by_date: dict[str, list[dict]],
+                         asof: str) -> dict[str, list[dict]]:
+    """データ切断再計算検査 (P-1) 用: 窓を asof 以前へ物理切断する。
+
+    切断後の入力で build_roll を再実行した結果が、asof 以前の情報だけから
+    計算した結果と完全一致することをテストで保証する (未来参照の検出)。
+    """
+    if not _DATE_RE.match(asof or ""):
+        raise ValueError(f"asof must be YYYY-MM-DD: {asof!r}")
+    return {d: rows for d, rows in window_rows_by_date.items() if d <= asof}
 
 
 def union_codes(rolls: list[dict]) -> list[str]:

@@ -14,6 +14,15 @@ meta:
   basis_url: "https://group.softbank/about/group"
   basis_asof: "2026-11-10"
   checked_at: "2026-12-07"
+  # U-3追補 (2026-12-10): 鮮度期限監視。last_verified_at は月次突合 (毎月第1営業日前)
+  # の完了時に更新する。期限 (expires_after_days) 超過は警告・更新要求、2倍超過は
+  # ユニバース確定保留。判定ロジックは src/daytrade_bot/blacklist_freshness.py が正。
+  last_verified_at: "2026-12-07"
+  expires_after_days: 35
+  verification_sources:
+    - "https://group.softbank/about/group"
+    - "https://www.softbank.jp/corp/group/list/"
+    - "EDINET 関係会社情報 (有価証券報告書)"
 
 entries:
   - code: "9984"

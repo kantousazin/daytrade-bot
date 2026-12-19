@@ -1,0 +1,42 @@
+{
+  "strategy_family": "ORB-NATR14",
+  "planned_dsr_trials": 2,
+  "candidates": [
+    {
+      "candidate_id": "ORB-NATR14-E0",
+      "entry_system": "ORB-NATR14",
+      "exit_variant": "E0",
+      "continuous_params": {
+        "range_minutes": "15",
+        "stop_fraction": "0.5",
+        "theta_atr": "0.010"
+      },
+      "fixed_constants": {
+        "volume_multiplier": "1.5",
+        "atr_period": "14"
+      },
+      "atr_period": 14,
+      "param_count_including_identifier": 4,
+      "dsr_counted": true,
+      "rule_spec_hash": "d7d76ce3d583a2c691ca6d6a1d2b74a01f386beb0082768baf82497a3096b844"
+    },
+    {
+      "candidate_id": "ORB-NATR14-E4",
+      "entry_system": "ORB-NATR14",
+      "exit_variant": "E4",
+      "continuous_params": {
+        "range_minutes": "15",
+        "stop_fraction": "0.5",
+        "theta_atr": "0.010"
+      },
+      "fixed_constants": {
+        "volume_multiplier": "1.5",
+        "atr_period": "14"
+      },
+      "atr_period": 14,
+      "param_count_including_identifier": 4,
+      "dsr_counted": true,
+      "rule_spec_hash": "b054a4f9138e5d205e43c89c32384e243b7bc43b39355ce853a46ba4fffec235"
+    }
+  ]
+}

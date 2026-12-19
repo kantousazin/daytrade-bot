@@ -4,8 +4,10 @@
 """
 import gzip
 import json
+import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -17,8 +19,10 @@ from daytrade_bot.minute_pipeline import (
     dataset_digest,
     expected_bar_times,
     load_day,
+    load_manifest,
     missing_stats,
     run_minute_pipeline,
+    save_manifest,
     write_day,
 )
 
@@ -145,6 +149,54 @@ class TestWriteLoadRoundTrip(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(SchemaError):
                 write_day(Path(td), "72030", date(2026, 12, 4), records)
+
+    def test_fsyncs_file_before_replace_and_directory_after(self):
+        # 退行: fsync なしの os.replace だけに戻ると、電源断後に
+        # 後続の状態だけ残って分足が空・旧内容になりうるため赤
+        events = []
+        real_replace = os.replace
+
+        def recording_replace(src, dst):
+            events.append("replace")
+            return real_replace(src, dst)
+
+        records = [convert_row(api_row("09:00"))]
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("daytrade_bot.minute_pipeline.os.fsync",
+                            side_effect=lambda fd: events.append("fsync")), \
+                    mock.patch("daytrade_bot.minute_pipeline.os.replace",
+                               side_effect=recording_replace):
+                write_day(Path(td), "72030", date(2026, 12, 4), records)
+            self.assertEqual(events, ["fsync", "replace", "fsync"])
+            self.assertEqual(
+                len(load_day(Path(td), "72030", date(2026, 12, 4))), 1)
+
+
+class TestSaveManifestDurability(unittest.TestCase):
+    def test_fsyncs_file_before_replace_and_directory_after(self):
+        # 退行: save_manifest が fsync なしの os.replace だけに戻ると、
+        # 電源断後に分足だけ残ってマニフェストが空・旧内容になりうるため赤
+        events = []
+        real_replace = os.replace
+
+        def recording_replace(src, dst):
+            events.append("replace")
+            return real_replace(src, dst)
+
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            manifest = load_manifest(cache)
+            manifest["files"] = {"72030/2026-12-04": {"sha256": "abc"}}
+            with mock.patch("daytrade_bot.minute_pipeline.os.fsync",
+                            side_effect=lambda fd: events.append("fsync")), \
+                    mock.patch("daytrade_bot.minute_pipeline.os.replace",
+                               side_effect=recording_replace):
+                save_manifest(cache, manifest)
+            self.assertEqual(events, ["fsync", "replace", "fsync"])
+            loaded = load_manifest(cache)
+            self.assertEqual(loaded["files"], manifest["files"])
+            self.assertEqual(loaded["dataset_digest"],
+                             dataset_digest(manifest["files"]))
 
 
 class TestMissingStats(unittest.TestCase):

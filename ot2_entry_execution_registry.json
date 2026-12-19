@@ -1,0 +1,22 @@
+{
+  "entry_model": {
+    "model_id": "next_real_bar_open_market_sor",
+    "signal_confirmation": "signal_bar_close",
+    "fill_price": "next_real_bar_open",
+    "order_type": "market",
+    "routing": "sor"
+  },
+  "rejected_models": [
+    "limit_touch_fill",
+    "limit_unfilled_close_fill",
+    "ioc_market_partial_fill"
+  ],
+  "rejection_reason": "unverifiable_fill_model_in_minute_bars",
+  "diagnostics": {
+    "gap_definition": "next_real_bar_open_minus_signal_bar_close",
+    "missing_definition": "no_real_bar_at_expected_next_bar_time",
+    "parameter_feedback": false,
+    "oos_input_allowed": false,
+    "baseline_purpose": "pre_g2_comparison"
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "schema": "ts1_diagnostics_registry/v1",
+  "common_conventions": {
+    "elapsed_minutes": "trading_minutes_excluding_lunch_1130_1230",
+    "mfe_primary_series": "mfe_strict_stop_first",
+    "mfe_reference_series": "mfe_optimistic",
+    "ambiguous_flag_rate_reported": true,
+    "normalizations": [
+      "r_multiple",
+      "bps"
+    ],
+    "split_outputs": [
+      "is_train",
+      "is_validation"
+    ],
+    "split_outputs_physically_separate_files": true,
+    "is_validation_diagnostics_must_not_feed_rule_design": true,
+    "gate_connected": false,
+    "thresholds_defined": false,
+    "dsr_trials_added": 0,
+    "new_trading_params_added": 0
+  },
+  "timestop_rejection": {
+    "fixed_time_stop": "rejected",
+    "mfe_threshold_no_progress_exit": "rejected",
+    "reconsideration_conditions": [
+      "e0_and_e4_both_fail_stage2",
+      "initial_mfe_edge_confirmed_on_is_train_only",
+      "new_candidate_id_and_all_trials_counted_in_dsr",
+      "total_params_within_4",
+      "within_locked_oos_opening_quota"
+    ]
+  },
+  "diagnostics": [
+    {
+      "diagnostic_id": "D1",
+      "name": "elapsed_time_snapshots",
+      "stage": "stage1_and_stage2",
+      "definition": "エントリー後 tau 実取引分時点の累積 MFE(tau)・MAE(tau)・評価損益 r(tau) の四分位 (25/50/75)。全エントリーコホート (tau 以前に決済された玉は実現損益で固定) とtau 時点保有継続コホートの2表を並列出力する",
+      "details": {
+        "tau_minutes": "5,10,15,30,60",
+        "quantiles": "25,50,75",
+        "cohorts": "all_entries,still_holding",
+        "mfe_series": "mfe_strict_primary"
+      },
+      "gate_connected": false,
+      "has_threshold": false,
+      "normalizations": [
+        "r_multiple",
+        "bps"
+      ]
+    },
+    {
+      "diagnostic_id": "D2",
+      "name": "mfe_mae_arrival_times",
+      "stage": "stage1_and_stage2",
+      "definition": "トレード全期間の MFE_total・MAE_total 到達までの実経過分数の分位点 (p10/p25/p50/p75/p90) と到達順序比率 (MFE先行/MAE先行/同一足内曖昧)",
+      "details": {
+        "quantiles": "10,25,50,75,90",
+        "arrival_order": "mfe_first,mae_first,same_bar_ambiguous",
+        "mfe_series": "mfe_strict_primary"
+      },
+      "gate_connected": false,
+      "has_threshold": false,
+      "normalizations": [
+        "r_multiple",
+        "bps"
+      ]
+    },
+    {
+      "diagnostic_id": "D3",
+      "name": "giveback_and_capture",
+      "stage": "stage1_and_stage2",
+      "definition": "主指標は全トレード対象の差額吐き出し量 G_i = MFE_total_i - 実現粗利_i (R および bps)。補助指標の実現捕捉率 eta_i = 実現粗利_i / MFE_total_i は MFE_total_i >= 0.5R のサブセット限定 (ゼロ除算回避)",
+      "details": {
+        "primary_metric": "giveback_amount_g",
+        "secondary_metric": "capture_ratio_eta",
+        "eta_subset": "mfe_total>=0.5R"
+      },
+      "gate_connected": false,
+      "has_threshold": false,
+      "normalizations": [
+        "r_multiple",
+        "bps"
+      ]
+    },
+    {
+      "diagnostic_id": "D4",
+      "name": "lunch_break_gap",
+      "stage": "stage2_only",
+      "definition": "E0 のみ。11:30 跨ぎ玉における後場最初実在バー open - 前場最終実在バー close の分布、および後場寄付きが P_stop を下回って約定したストップ貫通頻度と超過損失幅",
+      "details": {
+        "exit_variants": "E0",
+        "gap": "pm_first_open-am_last_close",
+        "stop_penetration": "frequency,excess_loss"
+      },
+      "gate_connected": false,
+      "has_threshold": false,
+      "normalizations": [
+        "r_multiple",
+        "bps"
+      ]
+    },
+    {
+      "diagnostic_id": "D5",
+      "name": "heat_bound_opportunity_loss",
+      "stage": "stage2_only",
+      "definition": "膠着玉 (tau >= 30分 かつ |r(t)| < 0.25R) の保有時間比率、および膠着玉保有中に同時保有ヒート上限 (H_max 等) 到達が原因で新規有効 ORB シグナルを見送った回数・比率",
+      "details": {
+        "stagnation": "tau>=30min,|r|<0.25R",
+        "missed_signals": "count,ratio",
+        "binding_limit": "h_max"
+      },
+      "gate_connected": false,
+      "has_threshold": false,
+      "normalizations": [
+        "r_multiple",
+        "bps"
+      ]
+    },
+    {
+      "diagnostic_id": "D6",
+      "name": "phase_marginal_contribution",
+      "stage": "stage2_only",
+      "definition": "E0 の前場エントリー・11:20 生存玉における4区間 (Entry→11:20 / 11:20→後場初値 / 後場初値→14:00 / 14:00→15:20) の限界損益寄与とエントリー時間帯バケット別成績 (V-2 層別診断へ統合)",
+      "details": {
+        "exit_variants": "E0",
+        "phases": "entry-1120,1120-pm_open,pm_open-1400,1400-1520"
+      },
+      "gate_connected": false,
+      "has_threshold": false,
+      "normalizations": [
+        "r_multiple",
+        "bps"
+      ]
+    }
+  ]
+}

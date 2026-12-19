@@ -106,6 +106,21 @@ class TestReplayCore(unittest.TestCase):
         self.assertEqual(len(res.trades), 1)
         self.assertEqual(res.trades[0].exit_ref, Decimal("980"))
 
+    def test_imp3_lunch_gap_through_stop_uses_1230_open_minus_slippage(self):
+        # 退行: 12:30後場寄りでストップを貫通した玉をストップ価格1000で決済したり、
+        # 始値980への不利スリッページ (2呼値) を落として損失を過小評価すると赤
+        bars = range_bars(DAY1) + [breakout(DAY1),
+                                   bar(DAY1, 9, 16, 1021, 1024, 1015, 1020),
+                                   bar(DAY1, 11, 30, 1020, 1022, 1018, 1020),
+                                   bar(DAY1, 12, 30, 980, 985, 970, 975)]
+        res = run([day_input(DAY1, {CODE: bars})])
+        self.assertEqual(len(res.trades), 1)
+        t = res.trades[0]
+        self.assertEqual(t.exit_time, datetime.combine(DAY1, time(12, 30), tzinfo=JST))
+        self.assertEqual(t.exit_reason, ExitReason.STOP_LOSS)
+        self.assertEqual(t.exit_ref, Decimal("980"))
+        self.assertEqual(t.exit_exec_price, Decimal("978"))
+
     def test_missing_bars_defer_entry_and_expire_at_1518(self):
         # 退行: 欠落分に架空約定させるか 15:18 以降のバーで新規約定させると赤
         bars = range_bars(DAY1) + [breakout(DAY1, 15, 16),
@@ -158,16 +173,28 @@ class TestReplayCore(unittest.TestCase):
         bars_a = (range_bars(DAY1)
                   + [breakout(DAY1), bar(DAY1, 9, 16, 1021, 1024, 1015, 1020),
                      bar(DAY1, 9, 20, 1005, 1008, 995, 1000)])   # 09:20 ストップで決済
-        bars_b = (range_bars(DAY1)
-                  + [breakout(DAY1, 9, 30), bar(DAY1, 9, 31, 1021, 1024, 1015, 1020),
-                     bar(DAY1, 15, 20, 1040, 1042, 1038, 1040)])
-        # 資金15万円: A の1単元 (約10.2万円) を買うと残り約4.8万円では B の1単元を
-        # 買えない。A の売却代金 (約9.98万円) が同日中に現金へ戻って初めて B が買える。
-        res = run([day_input(DAY1, {CODE: bars_a, code_b: bars_b})],
-                  math_cfg=math_cfg("150000"),
+        # B は TOPIX500 区分 (呼値1円) の 4000 円帯銘柄とする。レンジ幅20円・
+        # ストップ 4000 で1単元の想定損失は 2,400 円 <= R_trade に収まる。
+        bars_b = ([bar(DAY1, 9, i, 4000, 4010, 3990, 4000) for i in range(15)]
+                  + [bar(DAY1, 9, 30, 4015, 4025, 4012, 4020, 200),
+                     bar(DAY1, 9, 31, 4021, 4024, 4015, 4020),
+                     bar(DAY1, 15, 20, 4040, 4042, 4038, 4040)])
+        # 資金50万円 (R_trade 2,500 = 0.5% で G1 連立と整合させ、PH-1 ヒートの
+        # 日次上限 D_max=7,500 が現金再利用の検証を妨げないようにする):
+        # A の1単元 (約10.2万円) を買うと残り約39.8万円では B の1単元
+        # (約40.2万円) を買えない。A の売却代金 (約9.98万円) が同日中に現金へ
+        # 戻って初めて B が買える。
+        day = DayInput(trading_date=DAY1,
+                       bars_by_code={CODE: bars_a, code_b: bars_b},
+                       prev_closes={CODE: Decimal("1000"), code_b: Decimal("1000")},
+                       topix500_codes=frozenset({code_b}))
+        res = run([day],
+                  math_cfg=math_cfg("500000"),
                   locked=LockedSizingParams(r_trade=Decimal("2500"),
                                             alpha_stop_p75=Decimal("0.02"),
-                                            p_max=Decimal("1250")))
+                                            p_max=Decimal("1250")),
+                  engine_cfg=EngineConfig(volume_participation_rate=None,
+                                          apply_topix500_ticks=True))
         codes = {t.code for t in res.trades}
         self.assertIn(CODE, codes)
         self.assertIn(code_b, codes)
@@ -216,12 +243,20 @@ class TestReplayCore(unittest.TestCase):
         self.assertEqual(t.ambiguity, AmbiguityFlag.BOTH_HIT_STOP_ASSUMED)
 
     def test_missing_open_bar_skips_day(self):
-        # 退行: 09:00 バー欠落 (寄り遅れ) の日にレンジを成立させて入ると赤
+        # 退行 (RW-1 で仕様変更): 09:00 欠落日を対象外に戻す、または窓を t_open=09:01 起点の
+        # [09:01, 09:16) でなく 09:00 起点/行数スライスで切って 09:15 の窓内バーで発火すると赤
+        # 窓 [09:01, 09:16) = 09:01..09:14 + 09:15(H=1025) → or_high=1025, or_low=990,
+        # avg_volume=(14*100+200)/15, stop=1025-0.5*35=1007.5。09:16 (C=1020) は不発火、
+        # 09:17 (C=1030>1025) でシグナル確定し 09:18 の open で約定する
         bars = range_bars(DAY1, start_minute=1) + [breakout(DAY1),
                                                    bar(DAY1, 9, 16, 1021, 1024, 1015, 1020),
+                                                   bar(DAY1, 9, 17, 1026, 1032, 1024, 1030, 200),
+                                                   bar(DAY1, 9, 18, 1031, 1034, 1029, 1032),
                                                    bar(DAY1, 15, 20, 1040, 1042, 1038, 1040)]
-        res = run([day_input(DAY1, {CODE: bars})])
-        self.assertEqual(res.trades, ())
+        res = run([day_input(DAY1, {CODE: bars})], locked=locked("5000"))
+        self.assertEqual(len(res.trades), 1)
+        self.assertEqual(res.trades[0].entry_time,
+                         datetime.combine(DAY1, time(9, 18), tzinfo=JST))
 
 
 class TestLockSizing(unittest.TestCase):
@@ -408,7 +443,7 @@ class TestVolumeCap(unittest.TestCase):
             bar(DAY1, 9, 17, 5000, 5010, 4990, 5000, 2000),
             bar(DAY1, 15, 20, 1050, 1052, 1048, 1050, 1000),
         ]
-        res = cap_run([day_input(DAY1, {CODE: bars})], capital="700000")
+        res = cap_run([day_input(DAY1, {CODE: bars})], capital="800000")
         self.assertEqual(len(res.trades), 1)
         self.assertEqual(res.trades[0].qty, 300)
         self.assertEqual(res.rejected_counts.get("insufficient_cash"), 1)
@@ -530,7 +565,7 @@ class TestVolcapFixReview2(unittest.TestCase):
             bar(DAY1, 9, 17, 5000, 5010, 4990, 5000, 2000),
             bar(DAY1, 15, 20, 1050, 1052, 1048, 1050, 1000),
         ]
-        res = cap_run([day_input(DAY1, {CODE: bars})], capital="700000")
+        res = cap_run([day_input(DAY1, {CODE: bars})], capital="800000")
         self.assertEqual(len(res.trades), 1)
         self.assertEqual(res.trades[0].qty, 300)
         self.assertEqual(res.rejected_counts.get("insufficient_cash"), 1)
@@ -572,9 +607,9 @@ class TestVolcapFixReview2(unittest.TestCase):
         with self.assertRaises(ValueError):
             cap_run([day_input(DAY1, {CODE: [bad_vol]})])
 
-    def test_all_bars_filtered_code_not_counted_in_subuniverse(self):
-        # 退行: 当日バーが全て除外された銘柄が eligible 母数に残り shortage 判定がずれると赤
-        # CODE2 は前日バーのみ (当日分なし) → 母数は CODE の1銘柄のみで shortage にならない
+    def test_all_bars_filtered_code_still_counts_preopen_ucap1(self):
+        # 退行: UCAP-1に反し当日0バー銘柄を寄付き前母数から落とすと赤
+        # CODE2 は前日バーのみでも d-1 適格なら枠と母数を消費する
         code2 = "22222"
         prev_day = date(2026, 11, 30)
         bars2 = [bar(prev_day, 9, 0, 1000, 1010, 990, 1000, 100)]
@@ -588,8 +623,7 @@ class TestVolcapFixReview2(unittest.TestCase):
         cfg_math = G1MathConfig(capital_c2=Decimal("1000000"), loss_streak_k=6,
                                 min_subuniverse_size=2)
         res = run([inp], engine_cfg=cap_cfg(), math_cfg=cfg_math, locked=locked("14400"))
-        # 母数が CODE の1銘柄のみなら min=2 未満で shortage 日になる (CODE2 を数えるとならない)
-        self.assertEqual(res.subuniverse_shortage_days, (DAY1,))
+        self.assertEqual(res.subuniverse_shortage_days, ())
         self.assertTrue(all(t.code == CODE for t in res.trades))
 
     def test_topup_skipped_when_open_above_tp(self):
@@ -692,6 +726,91 @@ class TestVolcapFix2Review(unittest.TestCase):
         self.assertEqual(t.entry_time, datetime.combine(DAY1, time(9, 16), tzinfo=JST))
         self.assertEqual(t.entry_time.tzinfo, JST)
         self.assertEqual(t.exit_reason, ExitReason.FORCE_CLOSE_1520)
+
+
+class TestEv1Guards(unittest.TestCase):
+    """EV-1: CA日除外・ストップ高約定抑止・ストップ安張り付き翌日繰越決済。
+    prev_close=1000 (day_input 既定) のとき price_limit_guard のテーブルで
+    upper_limit=1300・lower_limit=700。既定 apply_ev1_guards=False では
+    run() 既定の挙動から変化しないことを別途回帰確認する。
+    """
+
+    def test_corporate_action_day_skips_entry_then_next_day_enters(self):
+        # 退行: CA当日 (adj_factor!=1) に新規エントリーしてしまう、または
+        # 翌日 (factor=1) まで誤って抑止が続くと赤
+        def one_day(d):
+            return (range_bars(d) + [breakout(d), bar(d, 9, 16, 1021, 1024, 1015, 1020),
+                                     bar(d, 15, 20, 1040, 1042, 1038, 1040)])
+        day1 = DayInput(trading_date=DAY1, bars_by_code={CODE: one_day(DAY1)},
+                        prev_closes={CODE: Decimal("1000")},
+                        adj_factors={CODE: Decimal("0.5")})
+        day2 = DayInput(trading_date=DAY2, bars_by_code={CODE: one_day(DAY2)},
+                        prev_closes={CODE: Decimal("1000")})
+        res = run([day1, day2], engine_cfg=EngineConfig(
+            volume_participation_rate=None, apply_ev1_guards=True))
+        self.assertEqual(len(res.trades), 1)
+        self.assertEqual(res.trades[0].trading_date, DAY2)
+        self.assertGreaterEqual(res.rejected_counts.get("corporate_action_day_skip", 0), 1)
+
+    def test_limit_down_locked_bars_carry_over_to_next_day(self):
+        # 退行: ストップ安張り付きバーしかない日に当日決済してしまう、または
+        # 翌日へ持ち越されず OVERNIGHT_ANOMALY のまま終わると赤
+        bars_day1 = (range_bars(DAY1)
+                    + [breakout(DAY1), bar(DAY1, 9, 16, 1021, 1024, 1015, 1020),
+                       bar(DAY1, 9, 20, 700, 700, 700, 700)])
+        bars_day2 = [bar(DAY2, 9, 0, 1005, 1008, 1002, 1005)]
+        res = run([day_input(DAY1, {CODE: bars_day1}), day_input(DAY2, {CODE: bars_day2})],
+                  engine_cfg=EngineConfig(volume_participation_rate=None,
+                                          apply_ev1_guards=True))
+        self.assertEqual(len(res.trades), 1)
+        t = res.trades[0]
+        self.assertEqual(t.exit_reason, ExitReason.LIMIT_DOWN_CARRYOVER_CLOSE)
+        self.assertEqual(t.exit_time, datetime.combine(DAY2, time(9, 0), tzinfo=JST))
+        self.assertEqual(t.exit_ref, Decimal("1005"))
+        self.assertEqual(res.limit_down_carryover_count, 1)
+        self.assertEqual(res.eod_leak_days, ())
+
+    def test_missing_bars_after_force_close_carry_over_to_next_day(self):
+        # 退行: 強制決済時刻以降に実在バーが無い日に OVERNIGHT_ANOMALY のまま終わり、
+        # 翌営業日へ繰越決済されないと赤
+        bars_day1 = (range_bars(DAY1)
+                    + [breakout(DAY1), bar(DAY1, 9, 16, 1021, 1024, 1015, 1020)])
+        bars_day2 = [bar(DAY2, 9, 0, 1005, 1008, 1002, 1005)]
+        res = run([day_input(DAY1, {CODE: bars_day1}), day_input(DAY2, {CODE: bars_day2})],
+                  engine_cfg=EngineConfig(volume_participation_rate=None,
+                                          apply_ev1_guards=True))
+        self.assertEqual(len(res.trades), 1)
+        t = res.trades[0]
+        self.assertEqual(t.exit_reason, ExitReason.LIMIT_DOWN_CARRYOVER_CLOSE)
+        self.assertEqual(res.limit_down_carryover_count, 1)
+        self.assertEqual(res.eod_leak_days, ())
+
+    def test_overnight_anomaly_unchanged_when_ev1_guards_disabled(self):
+        # 退行: apply_ev1_guards=False でも新しい日跨ぎ持ち越し機構が発火し、
+        # 旧既定挙動 (当日即時の異常隔離・翌日への引き継ぎなし) と食い違うと赤
+        bars_day1 = (range_bars(DAY1)
+                    + [breakout(DAY1), bar(DAY1, 9, 16, 1021, 1024, 1015, 1020)])
+        bars_day2 = [bar(DAY2, 9, 0, 1005, 1008, 1002, 1005)]
+        res = run([day_input(DAY1, {CODE: bars_day1}), day_input(DAY2, {CODE: bars_day2})])
+        self.assertEqual(res.trades, ())
+        self.assertEqual(res.eod_leak_days, (DAY1,))
+        self.assertIn("OVERNIGHT_ANOMALY", [e.kind for e in res.events])
+        self.assertEqual(res.limit_down_carryover_count, 0)
+
+    def test_limit_up_locked_open_defers_fill_to_next_normal_bar(self):
+        # 退行: 次バー open が値幅上限(1300)と等しいバーで約定してしまう、または
+        # 以後の通常バーへ繰り越さず永久に取消してしまうと赤
+        bars = (range_bars(DAY1)
+               + [breakout(DAY1),
+                  bar(DAY1, 9, 16, 1300, 1305, 1295, 1300),
+                  bar(DAY1, 9, 17, 1035, 1040, 1030, 1035),
+                  bar(DAY1, 15, 20, 1040, 1042, 1038, 1040)])
+        res = run([day_input(DAY1, {CODE: bars})],
+                  engine_cfg=EngineConfig(volume_participation_rate=None,
+                                          apply_ev1_guards=True))
+        self.assertEqual(len(res.trades), 1)
+        t = res.trades[0]
+        self.assertEqual(t.entry_time, datetime.combine(DAY1, time(9, 17), tzinfo=JST))
 
 
 if __name__ == "__main__":

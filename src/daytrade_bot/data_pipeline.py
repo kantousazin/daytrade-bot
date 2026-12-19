@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
+from .join_guard import index_unique
 from .universe import filter_universe
 
 JQ_HELPER = Path.home() / "workspace/custom-connectors/custom.jquants/bin/jquants.py"
@@ -166,7 +167,9 @@ def select_universe(master_rows: list[dict], avg_value_by_code5: dict[str, float
     local_codes = [to_local_code(r["Code"]) for r in population]
     kept_local, dropped_local = filter_universe(local_codes)
     dropped_set = set(dropped_local)
-    by_local = {to_local_code(r["Code"]): r for r in population}
+    # m:1 結合ガード (D-1 ③): 重複ローカルコードの無言上書きを禁止する
+    by_local = index_unique(population, lambda r: to_local_code(r["Code"]),
+                              name="master population")
     ranked = sorted(
         (c for c in kept_local if by_local[c]["Code"] in avg_value_by_code5),
         key=lambda c: avg_value_by_code5[by_local[c]["Code"]],
